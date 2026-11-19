@@ -370,14 +370,16 @@ scheduleController.deletePatrol = async (req, res, next) => {
  */
 scheduleController.suggestSchedule = async (req, res) => {
   try {
-    const { date, id_ciclo, turno = '07:00 ÀS 13:00', qtd_equipes } = req.body;
-    if (!date || !id_ciclo) {
-      return res.status(400).json({ error: 'Data e Ciclo são obrigatórios.' });
+    const { date, data_servico, id_ciclo, turno, horario_servico, qtd_equipes } = req.body;
+    const dataAlvo = date || data_servico;
+    const turnoAlvo = turno || horario_servico || '07:00 ÀS 13:00';
+    if (!dataAlvo || !id_ciclo) {
+      return res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'Data e Ciclo são obrigatórios.' } });
     }
 
     const metaRow = await db.get(
       'SELECT qtd_equipes_planejadas FROM METAS_ALOCACAO WHERE id_ciclo = $1 AND data = $2',
-      [id_ciclo, date]
+      [id_ciclo, dataAlvo]
     );
     const targetTeams = Math.min(Math.max(parseInt(qtd_equipes || metaRow?.qtd_equipes_planejadas || 1, 10), 1), 10);
 
@@ -412,14 +414,14 @@ scheduleController.suggestSchedule = async (req, res) => {
         AND (COALESCE(exec_c.cnt, 0) + COALESCE(plan_c.cnt, 0)) < 8
         AND ($3::text = 'Todos' OR LOWER(TRIM(dr.horario_turno)) = LOWER(TRIM($3)))
       ORDER BY e.id_militar, (COALESCE(exec_c.cnt, 0) + COALESCE(plan_c.cnt, 0)) ASC
-    `, [id_ciclo, date, turno]);
+    `, [id_ciclo, dataAlvo, turnoAlvo]);
 
     // Ordena por menor total de serviços no ciclo para garantir equidade
     candidates.sort((a, b) => (a.exec_count + a.plan_count) - (b.exec_count + b.plan_count));
 
     const usedIds = new Set();
     const patrols = [];
-    const shiftDisplay = turno === 'Todos' ? '07:00 às 13:00' : turno.toLowerCase().replace('às', 'às');
+    const shiftDisplay = turnoAlvo === 'Todos' ? '07:00 às 13:00' : turnoAlvo.toLowerCase().replace('às', 'às');
 
     for (let t = 0; t < targetTeams; t++) {
       const motorista = candidates.find(c =>
@@ -446,7 +448,7 @@ scheduleController.suggestSchedule = async (req, res) => {
       });
     }
 
-    res.json({ success: true, date, id_ciclo, suggested: patrols, totalCandidates: candidates.length });
+    res.json({ success: true, date: dataAlvo, id_ciclo, suggested: patrols, suggestedPatrols: patrols, totalCandidates: candidates.length });
   } catch (e) {
     console.error('[API] Error suggesting schedule:', e);
     res.status(500).json({ error: 'Erro ao gerar sugestão automática: ' + e.message });

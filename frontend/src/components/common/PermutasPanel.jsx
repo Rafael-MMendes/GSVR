@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { ArrowLeftRight, CheckCircle2, XCircle, Clock, RefreshCw } from 'lucide-react';
 import { myScheduleApi } from '../../services/api';
-import { useToast } from './ToastProvider';
+import { useToast, extrairMensagemErro } from './ToastProvider';
 
 /**
  * Painel gerencial para análise e aprovação/rejeição de solicitações de permuta (M15).
@@ -25,7 +25,7 @@ export function PermutasPanel({ cicloId, efetivo = [] }) {
       });
       setPermutas(Array.isArray(rows) ? rows : []);
     } catch (err) {
-      toast.error(err?.response?.data?.error || 'Erro ao carregar solicitações de permuta.');
+      toast.error(extrairMensagemErro(err, 'Erro ao carregar solicitações de permuta.'));
     } finally {
       setLoading(false);
     }
@@ -50,7 +50,7 @@ export function PermutasPanel({ cicloId, efetivo = [] }) {
       toast.success(status === 'APROVADA' ? 'Permuta aprovada e escala atualizada!' : 'Permuta rejeitada.');
       loadPermutas();
     } catch (err) {
-      toast.error(err?.response?.data?.error || 'Erro ao processar permuta.');
+      toast.error(extrairMensagemErro(err, 'Erro ao processar permuta.'));
     } finally {
       setProcessingId(null);
     }

@@ -9,7 +9,7 @@ import { compareByRank, normalizeOpm } from '../utils/formatters';
 
 import { API_URL, getApiBaseUrl } from '../utils/apiConfig';
 import { servicoApi } from '../services/api';
-import { useToast } from './common/ToastProvider';
+import { useToast, extrairMensagemErro } from './common/ToastProvider';
 
 const STATUS_CONFIG = {
   OK:     { label: 'Conforme',  color: '#10b981', bg: '#f0fdf4', border: '#bbf7d0', icon: CheckCircle  },
@@ -57,7 +57,7 @@ export function ConferenciaOperacional() {
         setData(res.data);
       }
     } catch (err) {
-      toast.error(err?.response?.data?.error || 'Erro ao registrar conferência digital.');
+      toast.error(extrairMensagemErro(err, 'Erro ao registrar conferência digital.'));
     }
   };
 

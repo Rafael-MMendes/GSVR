@@ -10,7 +10,7 @@ import {
 
 import { API_URL, getApiBaseUrl } from '../utils/apiConfig';
 import { myScheduleApi } from '../services/api';
-import { useToast } from './common/ToastProvider';
+import { useToast, extrairMensagemErro } from './common/ToastProvider';
 
 const getCycleDays = (dataInicio, dataFim) => {
   if (!dataInicio || !dataFim) {
@@ -1566,7 +1566,7 @@ export function MinhasEscalas({ user }) {
                         setPermutaMotivo('');
                         setShowPermutaBox(false);
                       } catch (err) {
-                        toast.error(err?.response?.data?.error || 'Erro ao solicitar permuta.');
+                        toast.error(extrairMensagemErro(err, 'Erro ao solicitar permuta.'));
                       } finally { setPermutaSending(false); }
                     }}
                     style={{ background: '#0D3878', color: '#fff', border: 'none', padding: '0.5rem 0.9rem', borderRadius: '8px', fontWeight: 700, fontSize: '0.83rem', cursor: 'pointer' }}
@@ -1589,7 +1589,7 @@ export function MinhasEscalas({ user }) {
                           setDetailEscala(prev => ({ ...prev, ciente_em: res.ciente_em }));
                           toast.success('Ciência da escala confirmada!');
                         } catch (err) {
-                          toast.error(err?.response?.data?.error || 'Erro ao confirmar ciência.');
+                          toast.error(extrairMensagemErro(err, 'Erro ao confirmar ciência.'));
                         } finally { setCienteLoading(false); }
                       }}
                       style={{

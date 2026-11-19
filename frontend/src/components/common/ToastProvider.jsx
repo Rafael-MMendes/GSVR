@@ -4,6 +4,35 @@ import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
 const ToastContext = createContext(null);
 
 /**
+ * Converte qualquer payload de mensagem (incluindo objetos `{ code, message }` da API) em texto seguro para o React.
+ */
+export function normalizarMensagemToast(mensagem, mensagemPadrao = 'Ocorreu um erro inesperado.') {
+  if (typeof mensagem === 'string') return mensagem;
+  if (mensagem === null || mensagem === undefined) return mensagemPadrao;
+  if (typeof mensagem === 'number' || typeof mensagem === 'boolean') return String(mensagem);
+  if (typeof mensagem === 'object') {
+    if (typeof mensagem.message === 'string' && mensagem.message.trim()) return mensagem.message;
+    if (typeof mensagem.error === 'string' && mensagem.error.trim()) return mensagem.error;
+    if (mensagem.error && typeof mensagem.error.message === 'string') return mensagem.error.message;
+    try {
+      return JSON.stringify(mensagem);
+    } catch {
+      return mensagemPadrao;
+    }
+  }
+  return String(mensagem);
+}
+
+/**
+ * Extrai mensagem legível de um erro Axios/HTTP.
+ */
+export function extrairMensagemErro(erro, mensagemPadrao = 'Erro ao processar solicitação.') {
+  const payloadErro = erro?.response?.data?.error ?? erro?.response?.data?.message ?? erro?.message;
+  if (!payloadErro) return mensagemPadrao;
+  return normalizarMensagemToast(payloadErro, mensagemPadrao);
+}
+
+/**
  * Provedor global de notificações não bloqueantes (M10 / M18).
  */
 export function ToastProvider({ children }) {
@@ -15,7 +44,8 @@ export function ToastProvider({ children }) {
 
   const showToast = useCallback((message, type = 'info', durationMs = 4500) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    setToasts(prev => [...prev, { id, message, type }]);
+    const mensagemSegura = normalizarMensagemToast(message);
+    setToasts(prev => [...prev, { id, message: mensagemSegura, type }]);
     if (durationMs > 0) {
       setTimeout(() => dismiss(id), durationMs);
     }

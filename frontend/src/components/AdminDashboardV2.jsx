@@ -693,10 +693,10 @@ export function AdminDashboardV2() {
       const shiftArg = selectedShift && selectedShift !== 'Todos' ? selectedShift : newPatrolShift;
       const res = await scheduleApi.suggest({
         id_ciclo: Number(selectedCycleId),
-        data_servico: selectedDate,
-        horario_servico: shiftArg
+        date: selectedDate,
+        turno: shiftArg
       });
-      const suggested = res?.suggestedPatrols || [];
+      const suggested = res?.suggestedPatrols || res?.suggested || [];
       if (suggested.length === 0) {
         toast.info(res?.message || 'Nenhum voluntário elegível disponível para sugestão nesta data.');
         return;
@@ -705,21 +705,22 @@ export function AdminDashboardV2() {
       const assignedIds = new Set();
       const mappedPatrols = suggested.map((p, idx) => {
         const members = (p.members || []).map((m, mIdx) => {
+          if (!m) return null;
           assignedIds.add(String(m.id_militar));
           return {
             ...m,
-            id: m.id_militar,
+            id: m.id || m.id_militar,
             role: m.funcao || (mIdx === 0 ? 'Comandante' : mIdx === 1 ? 'Motorista' : 'Patrulheiro'),
             slotIndex: mIdx
           };
         });
         return {
-          id: `suggest-${Date.now()}-${idx}`,
-          name: p.nome_recurso || `GSVR ${String(idx + 1).padStart(2, '0')}`,
-          duration: newPatrolDuration,
-          timeSpan: p.horario_servico || shiftArg,
+          id: p.id || `suggest-${Date.now()}-${idx}`,
+          name: p.nome_recurso || p.name || `GSVR ${String(idx + 1).padStart(2, '0')}`,
+          duration: p.duration || newPatrolDuration,
+          timeSpan: p.horario_servico || p.timeSpan || shiftArg,
           embarque: '',
-          publicado: true,
+          publicado: p.publicado !== false,
           members
         };
       });
@@ -730,7 +731,11 @@ export function AdminDashboardV2() {
       }));
       toast.success(`${mappedPatrols.length} guarnição(ões) sugerida(s) por equidade! Revise e clique em Salvar Escala.`);
     } catch (err) {
-      toast.error(err?.response?.data?.error || 'Erro ao gerar sugestão automática de escala.');
+      const mensagemErro = err?.response?.data?.error?.message
+        || (typeof err?.response?.data?.error === 'string' ? err.response.data.error : null)
+        || err?.response?.data?.message
+        || 'Erro ao gerar sugestão automática de escala.';
+      toast.error(mensagemErro);
     } finally {
       setIsSuggesting(false);
     }
