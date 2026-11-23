@@ -21,6 +21,9 @@ volunteerController.getVolunteers = async (req, res, next) => {
   const q = `
      SELECT r.id_requerimento as id, e.id_militar, e.matricula as numero_ordem, e.nome_guerra as name,
             e.nome_completo,
+            r.numero_requerimento,
+            COALESCE(r.origem_cadastro, 'PDF') as origem_cadastro,
+            EXISTS (SELECT 1 FROM ASSINATURAS_REQUERIMENTO ar WHERE ar.id_requerimento = r.id_requerimento AND ar.vigente = TRUE) as tem_assinatura_digital,
             e.posto_graduacao as rank, e.telefone as phone, e.motorista, r.observacao, TO_CHAR(c.data_inicio, 'DD/MM/YYYY') || ' a ' || TO_CHAR(c.data_fim, 'DD/MM/YYYY') as periodo_ciclo,
             c.data_inicio, c.data_fim,
             (SELECT BOOL_OR(motorista) FROM DISPONIBILIDADE_REQUERIMENTO WHERE id_requerimento = r.id_requerimento AND marcado_disponivel = TRUE) OR (e.motorista = 'Sim') as motorista_req,

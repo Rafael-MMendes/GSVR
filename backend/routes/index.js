@@ -18,6 +18,7 @@ const scheduleRoutes = require('./scheduleRoutes');
 const reportRoutes = require('./reportRoutes');
 const financeiroRoutes = require('./financeiroRoutes');
 const importRoutes = require('./importRoutes');
+const requerimentoDigitalRoutes = require('./requerimentoDigitalRoutes');
 
 // Endpoint público de Healthcheck
 router.get('/health', async (req, res) => {
@@ -54,6 +55,7 @@ router.use(scheduleRoutes);
 router.use(reportRoutes);
 router.use(financeiroRoutes);
 router.use(importRoutes);
+router.use(requerimentoDigitalRoutes);
 
 module.exports = router;
 

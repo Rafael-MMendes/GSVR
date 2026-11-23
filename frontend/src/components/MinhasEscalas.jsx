@@ -11,6 +11,7 @@ import {
 import { API_URL, getApiBaseUrl } from '../utils/apiConfig';
 import { myScheduleApi } from '../services/api';
 import { useToast, extrairMensagemErro } from './common/ToastProvider';
+import { MeuRequerimentoPanel } from './MeuRequerimentoPanel';
 
 const getCycleDays = (dataInicio, dataFim) => {
   if (!dataInicio || !dataFim) {
@@ -57,6 +58,7 @@ export function MinhasEscalas({ user }) {
   });
 
   // Grade de Disponibilidade (Modulo Historico Militar / Relatorio Individual)
+  const [abaAtiva, setAbaAtiva] = useState('escalas');
   const [ciclos, setCiclos] = useState([]);
   const [selectedCiclo, setSelectedCiclo] = useState(null);
   const [gridDisp, setGridDisp] = useState([]);
@@ -417,6 +419,38 @@ export function MinhasEscalas({ user }) {
         </div>
       )}
 
+      {/* Seletor de Abas: Minhas Escalas | Meu Requerimento Digital */}
+      <div style={{ display: 'flex', gap: '0.6rem', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          onClick={() => setAbaAtiva('escalas')}
+          style={{
+            padding: '0.6rem 1.2rem', borderRadius: '10px', fontWeight: 800, fontSize: '0.88rem', cursor: 'pointer',
+            border: abaAtiva === 'escalas' ? 'none' : '1px solid #cbd5e1',
+            background: abaAtiva === 'escalas' ? '#0D3878' : '#ffffff',
+            color: abaAtiva === 'escalas' ? '#ffffff' : '#334155'
+          }}
+        >
+          Minhas Escalas
+        </button>
+        <button
+          type="button"
+          onClick={() => setAbaAtiva('requerimento')}
+          style={{
+            padding: '0.6rem 1.2rem', borderRadius: '10px', fontWeight: 800, fontSize: '0.88rem', cursor: 'pointer',
+            border: abaAtiva === 'requerimento' ? 'none' : '1px solid #cbd5e1',
+            background: abaAtiva === 'requerimento' ? '#0D3878' : '#ffffff',
+            color: abaAtiva === 'requerimento' ? '#ffffff' : '#334155'
+          }}
+        >
+          Meu Requerimento Digital
+        </button>
+      </div>
+
+      {abaAtiva === 'requerimento' ? (
+        <MeuRequerimentoPanel />
+      ) : (
+      <>
       {/* ============================================================ */}
       {/* 3.2 INDICADORES RESUMIDOS & HERO CARD EXPANDIDO */}
       {/* ============================================================ */}
@@ -1645,6 +1679,8 @@ export function MinhasEscalas({ user }) {
             </div>
           </div>
         </div>
+      )}
+      </>
       )}
 
     </div>

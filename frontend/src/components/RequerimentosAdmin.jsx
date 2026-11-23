@@ -1,11 +1,14 @@
 import { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
-import { Search, Trash2, Plus, Eye, X, FolderOpen, Upload, FileText, Ban, Edit2, Info } from 'lucide-react';
+import { Search, Trash2, Plus, Eye, X, FolderOpen, Upload, FileText, Ban, Edit2, Info, Download } from 'lucide-react';
 import { maskPhone, formatPhone, compareByRank, MILITARY_RANK_ORDER } from '../utils/formatters';
 
 import { API_URL, getApiBaseUrl } from '../utils/apiConfig';
 import { PermutasPanel } from './common/PermutasPanel';
 import { AvailabilityGridCard } from './common/AvailabilityGridCard';
+import { GestaoJanelasRequerimentoPanel } from './GestaoJanelasRequerimentoPanel';
+import { requerimentoDigitalApi } from '../services/api';
+import { exportarPdfRequerimentoAssinado } from '../utils/gerarPdfRequerimento';
 
 const ranks = MILITARY_RANK_ORDER;
 
@@ -593,6 +596,8 @@ export function RequerimentosAdmin({ user }) {
         </div>
       </div>
 
+      <GestaoJanelasRequerimentoPanel />
+
       <div className="glass-panel">
         <div style={{ display: 'flex', gap: '1rem', marginBottom: '1.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flex: '1 1 auto' }}>
@@ -717,6 +722,24 @@ export function RequerimentosAdmin({ user }) {
                         <Ban size={16} />
                       </button>
                       <button
+                        {v.tem_assinatura_digital && (
+                          <button
+                            className="action-btn"
+                            onClick={async () => {
+                              try {
+                                const resp = await requerimentoDigitalApi.obterDocumentoAssinadoAdmin(v.id);
+                                await exportarPdfRequerimentoAssinado(resp?.data);
+                              } catch (err) {
+                                alert(err?.response?.data?.error?.message || 'Erro ao baixar PDF assinado.');
+                              }
+                            }}
+                            title={`Baixar PDF Assinado (${v.numero_requerimento || v.origem_cadastro})`}
+                            style={{ color: '#0D3878' }}
+                          >
+                            <Download size={16} />
+                          </button>
+                        )}
+                        <button
                         className="action-btn action-btn-danger"
                         onClick={() => handleDelete(v.id)}
                         title="Excluir Requerimento"

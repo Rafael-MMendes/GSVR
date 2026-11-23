@@ -954,6 +954,7 @@ async function setupDB() {
             ('escala:sugerir',     'Gerar sugestão automática de escalas', 'escalas'),
             ('conferencia:executar','Registrar presença digital da guarnição', 'escalas'),
             ('permuta:aprovar',    'Aprovar ou rejeitar permutas de serviço', 'escalas'),
+            ('requerimento:gerenciar_janela', 'Gerenciar liberação de requerimentos digitais e dados do Comandante', 'escalas'),
             ('usuarios:read',      'Visualizar usuários',             'usuarios'),
             ('usuarios:admin',     'Gerenciar contas e permissões',   'usuarios'),
             ('usuarios:bloquear',  'Bloquear ou desbloquear contas',  'usuarios'),
@@ -995,7 +996,7 @@ async function setupDB() {
                 'efetivo:read','efetivo:create','efetivo:update','efetivo:import',
                 'ciclos:read','ciclos:create','ciclos:update',
                 'escalas:read','escalas:create','escalas:update',
-                'escala:sugerir','conferencia:executar','permuta:aprovar',
+                'escala:sugerir','conferencia:executar','permuta:aprovar','requerimento:gerenciar_janela',
                 'financeiro:read','opm:read',
                 'usuarios:read',
                 'perfil:read','perfil:update'

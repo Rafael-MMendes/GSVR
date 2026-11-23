@@ -6,6 +6,7 @@ import './index.css';
 import { ToastProvider } from './components/common/ToastProvider';
 import { VolunteerForm } from './components/VolunteerForm';
 import { LoginScreen } from './components/LoginScreen';
+import { VerificarRequerimentoPublico } from './components/VerificarRequerimentoPublico';
 import { Footer } from './components/Footer';
 
 const lazyNamed = (loader, name) => lazy(() => loader().then(m => ({ default: m[name] })));
@@ -141,6 +142,20 @@ function App() {
     if (user.is_admin && (!user.permissions || user.permissions.length === 0)) return true;
     return perms.every(p => user.permissions?.includes(p));
   };
+
+  const paramsUrl = new URLSearchParams(window.location.search);
+  const verificarReqParam = paramsUrl.get('verificar_req');
+  if (verificarReqParam !== null) {
+    return (
+      <VerificarRequerimentoPublico
+        inicial={{
+          identificador: verificarReqParam,
+          verificador: paramsUrl.get('v') || '',
+          crc: paramsUrl.get('crc') || ''
+        }}
+      />
+    );
+  }
 
   if (!user) {
     return <LoginScreen onLogin={handleLogin} />;

@@ -46,3 +46,22 @@ export const reportApi = {
   }).then(r => r.data),
 };
 
+export const requerimentoDigitalApi = {
+  obterConfiguracaoInstitucional: () =>
+    axios.get(`${API_URL}/requerimentos/configuracao-institucional`).then(r => r.data),
+  salvarConfiguracaoInstitucional: (payload) =>
+    axios.put(`${API_URL}/requerimentos/configuracao-institucional`, payload).then(r => r.data),
+  listarJanelas: () =>
+    axios.get(`${API_URL}/requerimentos/janelas`).then(r => r.data),
+  salvarJanela: (idCiclo, payload) =>
+    axios.put(`${API_URL}/requerimentos/janelas/${idCiclo}`, payload).then(r => r.data),
+  obterDocumentoAssinadoAdmin: (idRequerimento) =>
+    axios.get(`${API_URL}/requerimentos/${idRequerimento}/documento-assinado`).then(r => r.data),
+  obterMeuStatus: () =>
+    axios.get(`${API_URL}/meu-requerimento/status`).then(r => r.data),
+  assinarMeuRequerimento: (idCiclo, payload) =>
+    axios.post(`${API_URL}/meu-requerimento/${idCiclo}/assinar`, payload).then(r => r.data),
+  verificarPublico: (params) =>
+    axios.get(`${API_URL}/public/verificar-requerimento`, { params }).then(r => r.data),
+};
+
