@@ -2,7 +2,7 @@
 
 const db = require('../db');
 const { auditLog } = require('../utils/helpers');
-const { CycleEngine } = require('../services/CycleEngine');
+const CycleEngine = require('../services/CycleEngine');
 const {
   TEXTO_DECLARACAO_LEGAL,
   TEXTO_REFERENCIA_LEGAL,
