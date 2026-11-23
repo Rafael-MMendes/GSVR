@@ -721,25 +721,24 @@ export function RequerimentosAdmin({ user }) {
                       >
                         <Ban size={16} />
                       </button>
-                      <button
-                        {v.tem_assinatura_digital && (
-                          <button
-                            className="action-btn"
-                            onClick={async () => {
-                              try {
-                                const resp = await requerimentoDigitalApi.obterDocumentoAssinadoAdmin(v.id);
-                                await exportarPdfRequerimentoAssinado(resp?.data);
-                              } catch (err) {
-                                alert(err?.response?.data?.error?.message || 'Erro ao baixar PDF assinado.');
-                              }
-                            }}
-                            title={`Baixar PDF Assinado (${v.numero_requerimento || v.origem_cadastro})`}
-                            style={{ color: '#0D3878' }}
-                          >
-                            <Download size={16} />
-                          </button>
-                        )}
+                      {v.tem_assinatura_digital && (
                         <button
+                          className="action-btn"
+                          onClick={async () => {
+                            try {
+                              const resp = await requerimentoDigitalApi.obterDocumentoAssinadoAdmin(v.id);
+                              await exportarPdfRequerimentoAssinado(resp?.data);
+                            } catch (err) {
+                              alert(err?.response?.data?.error?.message || 'Erro ao baixar PDF assinado.');
+                            }
+                          }}
+                          title={`Baixar PDF Assinado (${v.numero_requerimento || v.origem_cadastro})`}
+                          style={{ color: '#0D3878' }}
+                        >
+                          <Download size={16} />
+                        </button>
+                      )}
+                      <button
                         className="action-btn action-btn-danger"
                         onClick={() => handleDelete(v.id)}
                         title="Excluir Requerimento"

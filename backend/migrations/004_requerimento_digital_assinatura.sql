@@ -42,9 +42,9 @@ ALTER TABLE REQUERIMENTOS
   ADD COLUMN IF NOT EXISTS origem_cadastro VARCHAR(20) NOT NULL DEFAULT 'PDF',
   ADD COLUMN IF NOT EXISTS concorre_motorista BOOLEAN NOT NULL DEFAULT FALSE;
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_requerimentos_numero
+CREATE UNIQUE INDEX IF NOT EXISTS uq_requerimentos_numero_digital
   ON REQUERIMENTOS(numero_requerimento)
-  WHERE numero_requerimento IS NOT NULL;
+  WHERE numero_requerimento IS NOT NULL AND origem_cadastro = 'PORTAL_WEB';
 
 -- 4. Trilha imutável de Assinaturas Eletrônicas com validade jurídica
 CREATE TABLE IF NOT EXISTS ASSINATURAS_REQUERIMENTO (
