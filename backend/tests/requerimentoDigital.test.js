@@ -82,14 +82,14 @@ test('requerimentoDigitalController — validações de bloqueio e verificação
   await t.test('bloqueia assinatura sem aceite da declaração legal (400)', async () => {
     const res = criarRespostaMock();
     await requerimentoDigitalController.assinarMeuRequerimento(
-      { params: { id_ciclo: '1' }, body: { concorre_motorista: true, grade: [{ dia_mes: '2026-11-20', horario_turno: '07:00 ÀS 13:00', tipo: 'X' }], senha: '123', aceite_declaracao: false }, user: { id: 1 } },
+      { params: { mes_referencia: '2026-11' }, body: { concorre_motorista: true, grade: [{ dia_mes: '2026-11-20', horario_turno: '07:00 ÀS 13:00', tipo: 'X' }], senha: '123', aceite_declaracao: false }, user: { id: 1 } },
       res
     );
     assert.equal(res.statusCode, 400);
     assert.equal(res.body.error.code, 'VALIDATION_ERROR');
   });
 
-  await t.test('bloqueia assinatura quando janela do ciclo está encerrada (403)', async () => {
+  await t.test('bloqueia assinatura quando janela do mês está encerrada (403)', async () => {
     db.get = async () => ({
       ativo: false,
       abertura_em: '2026-11-20T08:00:00Z',
@@ -98,11 +98,22 @@ test('requerimentoDigitalController — validações de bloqueio e verificação
     });
     const res = criarRespostaMock();
     await requerimentoDigitalController.assinarMeuRequerimento(
-      { params: { id_ciclo: '1' }, body: { concorre_motorista: false, grade: [{ dia_mes: '2026-11-20', horario_turno: '07:00 ÀS 13:00', tipo: 'X' }], senha: '123', aceite_declaracao: true }, user: { id: 1 } },
+      { params: { mes_referencia: '2026-11' }, body: { concorre_motorista: false, grade: [{ dia_mes: '2026-11-20', horario_turno: '07:00 ÀS 13:00', tipo: 'X' }], senha: '123', aceite_declaracao: true }, user: { id: 1 } },
       res
     );
     assert.equal(res.statusCode, 403);
     assert.equal(res.body.error.code, 'WINDOW_CLOSED');
+  });
+
+  await t.test('bloqueia liberação de janela se faltar algum dos 2 ciclos do mês (400 CYCLES_MISSING)', async () => {
+    db.get = async () => null;
+    const res = criarRespostaMock();
+    await requerimentoDigitalController.salvarJanela(
+      { params: { mes_referencia: '2027-05' }, body: { abertura_em: '2027-04-20T08:00:00Z', fechamento_em: '2027-04-25T18:00:00Z', ativo: true }, user: { id: 1 } },
+      res
+    );
+    assert.equal(res.statusCode, 400);
+    assert.equal(res.body.error.code, 'CYCLES_MISSING');
   });
 
   await t.test('verifica autenticidade pública confirmando integridade intacta do hash', async () => {

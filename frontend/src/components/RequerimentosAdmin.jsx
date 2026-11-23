@@ -248,7 +248,10 @@ export function RequerimentosAdmin({ user }) {
     setSelectedFiles(files.filter(f => f.name.toLowerCase().endsWith('.pdf')));
   };
 
-  const handleImportFromFiles = async () => {
+  const [conflitosPdf, setConflitosPdf] = useState([]);
+  const [decisoesConflitoPdf, setDecisoesConflitoPdf] = useState({});
+
+  const handleImportFromFiles = async (decisoesConfirmadas = null) => {
     if (selectedFiles.length === 0) {
       alert('Selecione ao menos um arquivo PDF.');
       return;
@@ -269,8 +272,23 @@ export function RequerimentosAdmin({ user }) {
       selectedFiles.forEach(file => fd.append('files', file));
       fd.append('ciclos_ids', JSON.stringify(importCycles));
       fd.append('competencia', importCompetencia);
+      if (decisoesConfirmadas && typeof decisoesConfirmadas === 'object' && !(decisoesConfirmadas.nativeEvent)) {
+        fd.append('decisoes_conflito', JSON.stringify(decisoesConfirmadas));
+      } else {
+        fd.append('verificar_conflitos', 'true');
+      }
 
       const res = await axios.post(`${API_URL}/import/volunteers/files`, fd);
+      if (res.data?.conflitos_detectados && Array.isArray(res.data.conflitos) && res.data.conflitos.length > 0) {
+        const mapaInicial = {};
+        res.data.conflitos.forEach((c) => { mapaInicial[c.cpf] = 'MANTER'; });
+        setDecisoesConflitoPdf(mapaInicial);
+        setConflitosPdf(res.data.conflitos);
+        return;
+      }
+
+      setConflitosPdf([]);
+      setDecisoesConflitoPdf({});
       setImportResult(res.data);
       fetchVolunteers();
     } catch (e) {
@@ -760,6 +778,101 @@ export function RequerimentosAdmin({ user }) {
           </table>
         </div>
       </div>
+
+      {/* MODAL DE CONFLITO DE REQUERIMENTO NA IMPORTAÇÃO DE PDF (CPF + MÊS DE REFERÊNCIA) */}
+      {conflitosPdf.length > 0 && (
+        <div style={{
+          position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.6)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1300, padding: '1rem'
+        }}>
+          <div style={{
+            background: '#fff', borderRadius: '14px', padding: '1.5rem',
+            maxWidth: '680px', width: '100%', maxHeight: '85vh', overflowY: 'auto',
+            boxShadow: '0 20px 45px rgba(15, 23, 42, 0.25)'
+          }}>
+            <h3 style={{ margin: '0 0 0.4rem', color: '#991b1b' }}>Requerimentos Já Cadastrados Encontrados</h3>
+            <p style={{ margin: '0 0 1rem', fontSize: '0.86rem', color: '#475569' }}>
+              Os militares abaixo já possuem requerimento registrado para este mês de referência. Escolha para cada um se deseja <strong>Manter o Atual</strong> ou <strong>Sobrescrever pelo Novo PDF</strong>:
+            </p>
+            <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.9rem', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  const m = {};
+                  conflitosPdf.forEach((c) => { m[c.cpf] = 'MANTER'; });
+                  setDecisoesConflitoPdf(m);
+                }}
+                style={{ padding: '0.35rem 0.7rem', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#f8fafc', fontWeight: 700, cursor: 'pointer', fontSize: '0.78rem' }}
+              >
+                Manter Todos
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const m = {};
+                  conflitosPdf.forEach((c) => { m[c.cpf] = 'SOBRESCREVER'; });
+                  setDecisoesConflitoPdf(m);
+                }}
+                style={{ padding: '0.35rem 0.7rem', borderRadius: '8px', border: '1px solid #fca5a5', background: '#fef2f2', color: '#991b1b', fontWeight: 700, cursor: 'pointer', fontSize: '0.78rem' }}
+              >
+                Sobrescrever Todos
+              </button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', marginBottom: '1.25rem' }}>
+              {conflitosPdf.map((c) => (
+                <div key={c.cpf} style={{
+                  border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.75rem 1rem',
+                  display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem'
+                }}>
+                  <div style={{ fontSize: '0.84rem' }}>
+                    <div style={{ fontWeight: 800, color: '#0f172a' }}>{c.militar}</div>
+                    <div style={{ color: '#64748b', fontSize: '0.78rem' }}>
+                      CPF: {c.cpf} · Atual: <strong>{c.origem_atual}</strong> {c.numero_atual ? `(${c.numero_atual})` : ''} · Arquivo: {c.arquivo}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.9rem', fontSize: '0.82rem', fontWeight: 700 }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
+                      <input
+                        type="radio"
+                        name={`conflito_${c.cpf}`}
+                        checked={decisoesConflitoPdf[c.cpf] === 'MANTER'}
+                        onChange={() => setDecisoesConflitoPdf((p) => ({ ...p, [c.cpf]: 'MANTER' }))}
+                      />
+                      Manter Atual
+                    </label>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer', color: '#b91c1c' }}>
+                      <input
+                        type="radio"
+                        name={`conflito_${c.cpf}`}
+                        checked={decisoesConflitoPdf[c.cpf] === 'SOBRESCREVER'}
+                        onChange={() => setDecisoesConflitoPdf((p) => ({ ...p, [c.cpf]: 'SOBRESCREVER' }))}
+                      />
+                      Sobrescrever
+                    </label>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem' }}>
+              <button
+                type="button"
+                onClick={() => setConflitosPdf([])}
+                style={{ padding: '0.55rem 1rem', borderRadius: '8px', border: '1px solid #cbd5e1', background: '#fff', fontWeight: 700, cursor: 'pointer' }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={importing}
+                onClick={() => handleImportFromFiles(decisoesConflitoPdf)}
+                style={{ padding: '0.55rem 1.2rem', borderRadius: '8px', border: 'none', background: '#0D3878', color: '#fff', fontWeight: 800, cursor: 'pointer' }}
+              >
+                {importing ? 'Processando...' : 'Confirmar Importação'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAL DE ADIÇÃO/EDIÇÃO */}
       {showModal && (

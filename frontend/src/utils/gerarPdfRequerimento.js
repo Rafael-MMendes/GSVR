@@ -152,7 +152,7 @@ export async function exportarPdfRequerimentoAssinado(assinatura) {
     `portador do CPF: ${mil.cpf || '-'}, MAT. ${mil.matricula || '-'}, N.ORD. ${mil.numero_ordem || '-'}, ` +
     `pertencente ao ${mil.opm || '9º BPM'}, venho mui respeitosamente requerer a V.S.ª, baseado nos termos da ` +
     `legislação em referência, a minha inclusão na relação de militares voluntários para concorrer às escalas do ` +
-    `Serviço Voluntário Remunerado (SVR) para o ciclo ${ciclo.nome_ciclo || ''} estando disponível nos dias e horários abaixo relacionados:`;
+    `Serviço Voluntário Remunerado (SVR) para o mês ${ciclo.nome_ciclo || ''} estando disponível nos dias e horários abaixo relacionados:`;
   const corpoLinhas = pdf.splitTextToSize(corpoTexto, larguraUtil);
   pdf.text(corpoLinhas, margem, y);
   y += corpoLinhas.length * 4.2 + 4;

@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Clock, Shield, Save, PlayCircle, StopCircle, ChevronDown, ChevronUp } from 'lucide-react';
+import { Clock, Shield, Save, PlayCircle, StopCircle, ChevronDown, ChevronUp, Calendar } from 'lucide-react';
 import { requerimentoDigitalApi } from '../services/api';
 import { useToast, extrairMensagemErro } from './common/ToastProvider';
 
@@ -12,15 +12,21 @@ function paraInputDateTimeLocal(iso) {
 }
 
 /**
- * Painel de Gestão de Liberação de Requerimentos Digitais (por Ciclo) e
- * Configuração do Comandante do Batalhão em RequerimentosAdmin.jsx.
+ * Painel de Gestão de Liberação de Requerimentos Digitais por Mês de Referência (YYYY-MM)
+ * e Configuração do Comandante do Batalhão em RequerimentosAdmin.jsx.
  */
 export function GestaoJanelasRequerimentoPanel() {
   const toast = useToast();
   const [expandido, setExpandido] = useState(false);
   const [janelas, setJanelas] = useState([]);
-  const [edicaoJanelas, setEdicaoJanelas] = useState({});
-  const [salvandoCiclo, setSalvandoCiclo] = useState(null);
+  const [salvandoMes, setSalvandoMes] = useState(null);
+
+  // Nova janela por Mês de Referência
+  const agora = new Date();
+  const mesPadrao = `${agora.getFullYear()}-${String(agora.getMonth() + 2 > 12 ? 1 : agora.getMonth() + 2).padStart(2, '0')}`;
+  const [novoMesRef, setNovoMesRef] = useState(mesPadrao);
+  const [novaAbertura, setNovaAbertura] = useState('');
+  const [novoFechamento, setNovoFechamento] = useState('');
 
   const [config, setConfig] = useState({
     comandante_nome: '',
@@ -38,17 +44,7 @@ export function GestaoJanelasRequerimentoPanel() {
         requerimentoDigitalApi.listarJanelas(),
         requerimentoDigitalApi.obterConfiguracaoInstitucional()
       ]);
-      const lista = resJanelas?.data || [];
-      setJanelas(lista);
-      const mapa = {};
-      lista.forEach((j) => {
-        mapa[j.id_ciclo] = {
-          abertura_em: paraInputDateTimeLocal(j.abertura_em),
-          fechamento_em: paraInputDateTimeLocal(j.fechamento_em),
-          ativo: Boolean(j.ativo)
-        };
-      });
-      setEdicaoJanelas(mapa);
+      setJanelas(resJanelas?.data || []);
       if (resConfig?.data) {
         setConfig((prev) => ({ ...prev, ...resConfig.data }));
       }
@@ -61,25 +57,24 @@ export function GestaoJanelasRequerimentoPanel() {
     if (expandido) carregarDados();
   }, [expandido]);
 
-  const salvarJanelaCiclo = async (idCiclo, override = {}) => {
-    const atual = { ...(edicaoJanelas[idCiclo] || {}), ...override };
-    if (!atual.abertura_em || !atual.fechamento_em) {
-      toast.error('Informe a data/hora de abertura e fechamento.');
+  const salvarJanelaMes = async (mesRef, abertura, fechamento, ativo) => {
+    if (!mesRef || !abertura || !fechamento) {
+      toast.error('Informe o Mês de Referência, a data/hora de abertura e a data/hora de fechamento.');
       return;
     }
-    setSalvandoCiclo(idCiclo);
+    setSalvandoMes(mesRef);
     try {
-      await requerimentoDigitalApi.salvarJanela(idCiclo, {
-        abertura_em: new Date(atual.abertura_em).toISOString(),
-        fechamento_em: new Date(atual.fechamento_em).toISOString(),
-        ativo: Boolean(atual.ativo)
+      await requerimentoDigitalApi.salvarJanela(mesRef, {
+        abertura_em: new Date(abertura).toISOString(),
+        fechamento_em: new Date(fechamento).toISOString(),
+        ativo: Boolean(ativo)
       });
-      toast.success('Janela de liberação salva com sucesso!');
+      toast.success(ativo ? `Requerimento liberado para ${mesRef}!` : `Janela de ${mesRef} encerrada.`);
       await carregarDados();
     } catch (err) {
       toast.error(extrairMensagemErro(err, 'Erro ao salvar janela de liberação.'));
     } finally {
-      setSalvandoCiclo(null);
+      setSalvandoMes(null);
     }
   };
 
@@ -113,7 +108,7 @@ export function GestaoJanelasRequerimentoPanel() {
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
           <Clock size={19} color="#0D3878" />
           <span style={{ fontWeight: 800, color: '#0f172a', fontSize: '0.95rem' }}>
-            Gestão de Liberação do Requerimento Digital & Comandante do Batalhão
+            Gestão de Liberação do Requerimento Digital (Mês de Referência) & Comandante do Batalhão
           </span>
         </div>
         {expandido ? <ChevronUp size={18} color="#475569" /> : <ChevronDown size={18} color="#475569" />}
@@ -180,86 +175,127 @@ export function GestaoJanelasRequerimentoPanel() {
             </div>
           </form>
 
-          {/* Bloco 2: Janelas por Ciclo */}
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
-              <thead>
-                <tr style={{ background: '#f1f5f9', textAlign: 'left', color: '#334155' }}>
-                  <th style={{ padding: '0.6rem' }}>Ciclo</th>
-                  <th style={{ padding: '0.6rem' }}>Status</th>
-                  <th style={{ padding: '0.6rem' }}>Abertura</th>
-                  <th style={{ padding: '0.6rem' }}>Fechamento</th>
-                  <th style={{ padding: '0.6rem' }}>Origem (Web/PDF)</th>
-                  <th style={{ padding: '0.6rem' }}>Ações</th>
-                </tr>
-              </thead>
-              <tbody>
-                {janelas.map((j) => {
-                  const ed = edicaoJanelas[j.id_ciclo] || { abertura_em: '', fechamento_em: '', ativo: false };
-                  const aberta = j.status_janela === 'ABERTA';
-                  return (
-                    <tr key={j.id_ciclo} style={{ borderBottom: '1px solid #e2e8f0' }}>
-                      <td style={{ padding: '0.6rem', fontWeight: 700 }}>{j.nome_ciclo}</td>
-                      <td style={{ padding: '0.6rem' }}>
-                        <span style={{
-                          padding: '0.2rem 0.55rem', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 800,
-                          background: aberta ? '#dcfce7' : j.status_janela === 'AGENDADA' ? '#fef3c7' : '#fee2e2',
-                          color: aberta ? '#166534' : j.status_janela === 'AGENDADA' ? '#92400e' : '#991b1b'
-                        }}>
-                          {j.status_janela}
-                        </span>
-                      </td>
-                      <td style={{ padding: '0.6rem' }}>
-                        <input
-                          type="datetime-local"
-                          value={ed.abertura_em}
-                          onChange={(e) => setEdicaoJanelas((p) => ({ ...p, [j.id_ciclo]: { ...ed, abertura_em: e.target.value } }))}
-                          style={{ padding: '0.35rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.78rem' }}
-                        />
-                      </td>
-                      <td style={{ padding: '0.6rem' }}>
-                        <input
-                          type="datetime-local"
-                          value={ed.fechamento_em}
-                          onChange={(e) => setEdicaoJanelas((p) => ({ ...p, [j.id_ciclo]: { ...ed, fechamento_em: e.target.value } }))}
-                          style={{ padding: '0.35rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.78rem' }}
-                        />
-                      </td>
-                      <td style={{ padding: '0.6rem', color: '#475569' }}>
-                        Web: <strong>{j.total_portal || 0}</strong> · PDF: <strong>{j.total_pdf || 0}</strong>
-                      </td>
-                      <td style={{ padding: '0.6rem', display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          disabled={salvandoCiclo === j.id_ciclo}
-                          onClick={() => salvarJanelaCiclo(j.id_ciclo, { ativo: true })}
-                          style={{
-                            display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
-                            padding: '0.35rem 0.65rem', borderRadius: '6px', border: 'none',
-                            background: '#059669', color: '#fff', fontWeight: 700, cursor: 'pointer', fontSize: '0.76rem'
-                          }}
-                        >
-                          <PlayCircle size={14} /> Liberar
-                        </button>
-                        <button
-                          type="button"
-                          disabled={salvandoCiclo === j.id_ciclo}
-                          onClick={() => salvarJanelaCiclo(j.id_ciclo, { ativo: false })}
-                          style={{
-                            display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
-                            padding: '0.35rem 0.65rem', borderRadius: '6px', border: 'none',
-                            background: '#dc2626', color: '#fff', fontWeight: 700, cursor: 'pointer', fontSize: '0.76rem'
-                          }}
-                        >
-                          <StopCircle size={14} /> Encerrar
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          {/* Bloco 2: Liberar Nova Janela por Mês de Referência */}
+          <div style={{ background: '#eff6ff', padding: '1rem', borderRadius: '12px', border: '1px solid #bfdbfe' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 800, color: '#1e3a8a', marginBottom: '0.65rem', fontSize: '0.86rem' }}>
+              <Calendar size={16} /> Liberar Requerimento Digital por Mês de Referência
+            </div>
+            <p style={{ margin: '0 0 0.75rem', fontSize: '0.78rem', color: '#1e40af' }}>
+              Os dois ciclos operacionais que cobrem o mês selecionado (dias 01–15 e 16–31) devem estar previamente cadastrados em <strong>Ciclos</strong>.
+            </p>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '0.75rem', alignItems: 'end' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, color: '#1e3a8a', marginBottom: '0.25rem' }}>Mês de Referência</label>
+                <input
+                  type="month"
+                  value={novoMesRef}
+                  onChange={(e) => setNovoMesRef(e.target.value)}
+                  style={{ width: '100%', padding: '0.48rem 0.65rem', borderRadius: '8px', border: '1px solid #93c5fd', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, color: '#1e3a8a', marginBottom: '0.25rem' }}>Abertura</label>
+                <input
+                  type="datetime-local"
+                  value={novaAbertura}
+                  onChange={(e) => setNovaAbertura(e.target.value)}
+                  style={{ width: '100%', padding: '0.48rem 0.65rem', borderRadius: '8px', border: '1px solid #93c5fd', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, color: '#1e3a8a', marginBottom: '0.25rem' }}>Fechamento</label>
+                <input
+                  type="datetime-local"
+                  value={novoFechamento}
+                  onChange={(e) => setNovoFechamento(e.target.value)}
+                  style={{ width: '100%', padding: '0.48rem 0.65rem', borderRadius: '8px', border: '1px solid #93c5fd', boxSizing: 'border-box' }}
+                />
+              </div>
+              <button
+                type="button"
+                disabled={salvandoMes === novoMesRef}
+                onClick={() => salvarJanelaMes(novoMesRef, novaAbertura, novoFechamento, true)}
+                style={{
+                  display: 'inline-flex', justifyContent: 'center', alignItems: 'center', gap: '0.4rem',
+                  padding: '0.55rem 1rem', borderRadius: '8px', border: 'none',
+                  background: '#059669', color: '#fff', fontWeight: 800, cursor: 'pointer', fontSize: '0.82rem'
+                }}
+              >
+                <PlayCircle size={15} /> {salvandoMes === novoMesRef ? 'Validando...' : 'Liberar Mês'}
+              </button>
+            </div>
           </div>
+
+          {/* Bloco 3: Janelas Configuradas */}
+          {janelas.length > 0 && (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ background: '#f1f5f9', textAlign: 'left', color: '#334155' }}>
+                    <th style={{ padding: '0.6rem' }}>Mês de Referência</th>
+                    <th style={{ padding: '0.6rem' }}>Ciclos Vinculados</th>
+                    <th style={{ padding: '0.6rem' }}>Status</th>
+                    <th style={{ padding: '0.6rem' }}>Prazo</th>
+                    <th style={{ padding: '0.6rem' }}>Assinados (Web)</th>
+                    <th style={{ padding: '0.6rem' }}>Ações</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {janelas.map((j) => {
+                    const aberta = j.status_janela === 'ABERTA';
+                    return (
+                      <tr key={j.mes_referencia} style={{ borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '0.6rem', fontWeight: 800 }}>{j.mes_label}</td>
+                        <td style={{ padding: '0.6rem', fontSize: '0.76rem', color: '#475569' }}>
+                          <div>1ª quinzena: {j.ciclo_anterior_nome || '-'}</div>
+                          <div>2ª quinzena: {j.ciclo_corrente_nome || '-'}</div>
+                        </td>
+                        <td style={{ padding: '0.6rem' }}>
+                          <span style={{
+                            padding: '0.2rem 0.55rem', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 800,
+                            background: aberta ? '#dcfce7' : j.status_janela === 'AGENDADA' ? '#fef3c7' : '#fee2e2',
+                            color: aberta ? '#166534' : j.status_janela === 'AGENDADA' ? '#92400e' : '#991b1b'
+                          }}>
+                            {j.status_janela}
+                          </span>
+                        </td>
+                        <td style={{ padding: '0.6rem', fontSize: '0.76rem', color: '#334155' }}>
+                          {new Date(j.abertura_em).toLocaleString('pt-BR')} até {new Date(j.fechamento_em).toLocaleString('pt-BR')}
+                        </td>
+                        <td style={{ padding: '0.6rem', fontWeight: 700 }}>{j.total_portal || 0}</td>
+                        <td style={{ padding: '0.6rem', display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            disabled={salvandoMes === j.mes_referencia}
+                            onClick={() => salvarJanelaMes(j.mes_referencia, paraInputDateTimeLocal(j.abertura_em), paraInputDateTimeLocal(j.fechamento_em), true)}
+                            style={{
+                              display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
+                              padding: '0.35rem 0.65rem', borderRadius: '6px', border: 'none',
+                              background: '#059669', color: '#fff', fontWeight: 700, cursor: 'pointer', fontSize: '0.76rem'
+                            }}
+                          >
+                            <PlayCircle size={14} /> Reabrir
+                          </button>
+                          <button
+                            type="button"
+                            disabled={salvandoMes === j.mes_referencia}
+                            onClick={() => salvarJanelaMes(j.mes_referencia, paraInputDateTimeLocal(j.abertura_em), paraInputDateTimeLocal(j.fechamento_em), false)}
+                            style={{
+                              display: 'inline-flex', alignItems: 'center', gap: '0.3rem',
+                              padding: '0.35rem 0.65rem', borderRadius: '6px', border: 'none',
+                              background: '#dc2626', color: '#fff', fontWeight: 700, cursor: 'pointer', fontSize: '0.76rem'
+                            }}
+                          >
+                            <StopCircle size={14} /> Encerrar
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
     </div>

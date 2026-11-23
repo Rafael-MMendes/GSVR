@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { FileText, ShieldCheck, Clock, Download, Lock, CheckCircle2, AlertTriangle, Car } from 'lucide-react';
+import { FileText, ShieldCheck, Clock, Download, Lock, CheckCircle2, Car } from 'lucide-react';
 import { requerimentoDigitalApi } from '../services/api';
 import { AvailabilityGridCard } from './common/AvailabilityGridCard';
 import { useToast, extrairMensagemErro } from './common/ToastProvider';
@@ -7,7 +7,7 @@ import { exportarPdfRequerimentoAssinado } from '../utils/gerarPdfRequerimento';
 
 const MESES_CURTOS = ['JAN', 'FEV', 'MAR', 'ABR', 'MAI', 'JUN', 'JUL', 'AGO', 'SET', 'OUT', 'NOV', 'DEZ'];
 
-function gerarDiasCiclo(dataInicio, dataFim) {
+function gerarDiasDoMes(dataInicio, dataFim) {
   if (!dataInicio || !dataFim) return [];
   const dias = [];
   const atual = new Date(`${String(dataInicio).slice(0, 10)}T12:00:00`);
@@ -33,9 +33,9 @@ function formatarDataHora(iso) {
 
 /**
  * Painel "Meu Requerimento Digital" exibido dentro de MinhasEscalas.jsx.
- * - Sem campo de observação
+ * - Grade exclusivamente mensal (01 até o último dia do Mês de Referência)
+ * - Sem campo de observação, sem legendas Executado/Desistência
  * - Motorista via radio button (Sim / Não)
- * - Grade idêntica ao RelatorioIndividual.jsx (AvailabilityGridCard) com clique tri-estado (Vazio -> X -> S -> Vazio)
  * - Texto oficial completo baseado no modelo SSP/PMAL/9º BPM
  * - Assinatura eletrônica com confirmação de senha e exportação em PDF
  */
@@ -43,11 +43,10 @@ export function MeuRequerimentoPanel() {
   const toast = useToast();
   const [carregando, setCarregando] = useState(true);
   const [dados, setDados] = useState(null);
-  const [cicloSelecionadoId, setCicloSelecionadoId] = useState(null);
+  const [mesSelecionado, setMesSelecionado] = useState('');
   const [mapaGrade, setMapaGrade] = useState({});
   const [concorreMotorista, setConcorreMotorista] = useState(false);
 
-  // Modal de Assinatura Eletrônica
   const [modalAssinaturaAberto, setModalAssinaturaAberto] = useState(false);
   const [aceiteDeclaracao, setAceiteDeclaracao] = useState(false);
   const [senhaAssinatura, setSenhaAssinatura] = useState('');
@@ -58,10 +57,10 @@ export function MeuRequerimentoPanel() {
     try {
       const resp = await requerimentoDigitalApi.obterMeuStatus();
       setDados(resp);
-      const lista = resp?.ciclos || [];
+      const lista = resp?.meses || [];
       if (lista.length > 0) {
-        const aberto = lista.find((c) => c.status_janela === 'ABERTA') || lista[0];
-        setCicloSelecionadoId((prev) => prev || aberto.id_ciclo);
+        const aberto = lista.find((m) => m.status_janela === 'ABERTA') || lista[0];
+        setMesSelecionado((prev) => prev || aberto.mes_referencia);
       }
     } catch (err) {
       toast.error(extrairMensagemErro(err, 'Não foi possível carregar o módulo de requerimento digital.'));
@@ -74,29 +73,29 @@ export function MeuRequerimentoPanel() {
     carregarStatus();
   }, []);
 
-  const cicloAtual = useMemo(() => {
-    if (!dados?.ciclos?.length) return null;
-    return dados.ciclos.find((c) => Number(c.id_ciclo) === Number(cicloSelecionadoId)) || dados.ciclos[0];
-  }, [dados, cicloSelecionadoId]);
+  const mesAtual = useMemo(() => {
+    if (!dados?.meses?.length) return null;
+    return dados.meses.find((m) => m.mes_referencia === mesSelecionado) || dados.meses[0];
+  }, [dados, mesSelecionado]);
 
   useEffect(() => {
-    if (!cicloAtual) return;
+    if (!mesAtual) return;
     const novoMapa = {};
-    const gradeExistente = cicloAtual.requerimento?.grade || [];
+    const gradeExistente = mesAtual.requerimento?.grade || [];
     gradeExistente.forEach((item) => {
       const chave = `${String(item.dia_mes).slice(0, 10)}|${item.horario_turno}`;
       novoMapa[chave] = item.tipo === 'S' ? 'S' : 'X';
     });
     setMapaGrade(novoMapa);
-    setConcorreMotorista(Boolean(cicloAtual.requerimento?.concorre_motorista));
-  }, [cicloAtual]);
+    setConcorreMotorista(Boolean(mesAtual.requerimento?.concorre_motorista));
+  }, [mesAtual]);
 
-  const diasCiclo = useMemo(
-    () => gerarDiasCiclo(cicloAtual?.data_inicio, cicloAtual?.data_fim),
-    [cicloAtual]
+  const diasMes = useMemo(
+    () => gerarDiasDoMes(mesAtual?.data_inicio, mesAtual?.data_fim),
+    [mesAtual]
   );
 
-  const janelaAberta = cicloAtual?.status_janela === 'ABERTA';
+  const janelaAberta = mesAtual?.status_janela === 'ABERTA';
 
   const alternarCelula = (dateKey, turno) => {
     if (!janelaAberta) return;
@@ -116,14 +115,14 @@ export function MeuRequerimentoPanel() {
 
   const confirmarAssinatura = async (e) => {
     e.preventDefault();
-    if (!cicloAtual) return;
+    if (!mesAtual) return;
     setAssinando(true);
     try {
       const gradeArray = Object.entries(mapaGrade).map(([chave, tipo]) => {
         const [dia_mes, horario_turno] = chave.split('|');
         return { dia_mes, horario_turno, tipo };
       });
-      const resp = await requerimentoDigitalApi.assinarMeuRequerimento(cicloAtual.id_ciclo, {
+      const resp = await requerimentoDigitalApi.assinarMeuRequerimento(mesAtual.mes_referencia, {
         concorre_motorista: concorreMotorista,
         grade: gradeArray,
         senha: senhaAssinatura,
@@ -142,7 +141,7 @@ export function MeuRequerimentoPanel() {
   };
 
   const handleExportarPdf = async () => {
-    const assinatura = cicloAtual?.requerimento?.assinatura;
+    const assinatura = mesAtual?.requerimento?.assinatura;
     if (!assinatura) {
       toast.info('Assine o requerimento eletronicamente antes de exportar o PDF.');
       return;
@@ -162,13 +161,13 @@ export function MeuRequerimentoPanel() {
     );
   }
 
-  if (!dados?.ciclos?.length) {
+  if (!dados?.meses?.length) {
     return (
       <div style={{ background: '#fff', borderRadius: '16px', padding: '2rem', border: '1px solid #e2e8f0', textAlign: 'center' }}>
         <Clock size={36} color="#94a3b8" style={{ marginBottom: '0.75rem' }} />
         <h3 style={{ margin: '0 0 0.4rem', color: '#0f172a' }}>Nenhuma janela de requerimento liberada</h3>
         <p style={{ margin: 0, color: '#64748b', fontSize: '0.9rem' }}>
-          Aguarde a liberação do prazo pelo operador do GSVR para realizar seu requerimento digital.
+          Aguarde a liberação do mês de referência pelo operador do GSVR para realizar seu requerimento digital.
         </p>
       </div>
     );
@@ -176,11 +175,11 @@ export function MeuRequerimentoPanel() {
 
   const mil = dados.militar || {};
   const conf = dados.configuracao || {};
-  const assinaturaVigente = cicloAtual?.requerimento?.assinatura;
+  const assinaturaVigente = mesAtual?.requerimento?.assinatura;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-      {/* Barra superior: Seletor de ciclo e status da janela */}
+      {/* Barra superior: Seletor de Mês de Referência e status da janela */}
       <div style={{
         background: '#fff', borderRadius: '16px', padding: '1.25rem 1.5rem',
         border: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between',
@@ -189,16 +188,16 @@ export function MeuRequerimentoPanel() {
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
           <FileText size={22} color="#0D3878" />
           <select
-            value={cicloAtual?.id_ciclo || ''}
-            onChange={(e) => setCicloSelecionadoId(Number(e.target.value))}
+            value={mesAtual?.mes_referencia || ''}
+            onChange={(e) => setMesSelecionado(e.target.value)}
             style={{
               padding: '0.5rem 0.85rem', borderRadius: '10px', border: '1px solid #cbd5e1',
               fontWeight: 700, color: '#0f172a', background: '#f8fafc'
             }}
           >
-            {dados.ciclos.map((c) => (
-              <option key={c.id_ciclo} value={c.id_ciclo}>
-                Ciclo {c.nome_ciclo} ({c.status_janela})
+            {dados.meses.map((m) => (
+              <option key={m.mes_referencia} value={m.mes_referencia}>
+                Mês {m.mes_label} ({m.status_janela})
               </option>
             ))}
           </select>
@@ -208,11 +207,11 @@ export function MeuRequerimentoPanel() {
             background: janelaAberta ? '#dcfce7' : '#fee2e2',
             color: janelaAberta ? '#166534' : '#991b1b'
           }}>
-            {janelaAberta ? 'JANELA ABERTA' : cicloAtual?.status_janela === 'AGENDADA' ? 'AGENDADA' : 'ENCERRADA'}
+            {janelaAberta ? 'JANELA ABERTA' : mesAtual?.status_janela === 'AGENDADA' ? 'AGENDADA' : 'ENCERRADA'}
           </span>
 
           <span style={{ fontSize: '0.82rem', color: '#475569' }}>
-            Prazo: <strong>{formatarDataHora(cicloAtual?.abertura_em)}</strong> até <strong>{formatarDataHora(cicloAtual?.fechamento_em)}</strong>
+            Prazo: <strong>{formatarDataHora(mesAtual?.abertura_em)}</strong> até <strong>{formatarDataHora(mesAtual?.fechamento_em)}</strong>
           </span>
         </div>
 
@@ -248,7 +247,7 @@ export function MeuRequerimentoPanel() {
         </div>
       </div>
 
-      {/* Texto Oficial do Requerimento (Baseado no modelo SSP/PMAL/9º BPM) */}
+      {/* Texto Oficial do Requerimento */}
       <div style={{
         background: '#fff', borderRadius: '16px', padding: '1.5rem 2rem',
         border: '1px solid #e2e8f0', lineHeight: 1.55, color: '#1e293b', fontSize: '0.9rem'
@@ -262,7 +261,7 @@ export function MeuRequerimentoPanel() {
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.8rem', fontSize: '0.84rem', color: '#475569' }}>
-          <span><strong>Req. nº:</strong> {cicloAtual?.requerimento?.numero_requerimento || 'Será gerado ao assinar'}</span>
+          <span><strong>Req. nº:</strong> {mesAtual?.requerimento?.numero_requerimento || 'Será gerado ao assinar'}</span>
           <span>Quartel em {conf.cidade_quartel || 'Delmiro Gouveia'}</span>
         </div>
 
@@ -285,8 +284,8 @@ export function MeuRequerimentoPanel() {
           portador do CPF: <strong>{mil.cpf || '-'}</strong>, MAT. <strong>{mil.matricula || '-'}</strong>,
           N.ORD. <strong>{mil.numero_ordem || '-'}</strong>, pertencente ao <strong>{mil.opm || '9º BPM'}</strong>,
           venho mui respeitosamente requerer a V.S.ª, baseado nos termos da legislação em referência, a minha inclusão na
-          relação de militares voluntários para concorrer às escalas do Serviço Voluntário Remunerado (SVR) para o ciclo{' '}
-          <strong>{cicloAtual?.nome_ciclo}</strong> estando disponível nos dias e horários abaixo relacionados:
+          relação de militares voluntários para concorrer às escalas do Serviço Voluntário Remunerado (SVR) para o mês{' '}
+          <strong>{mesAtual?.mes_label}</strong> estando disponível nos dias e horários abaixo relacionados:
         </p>
       </div>
 
@@ -328,10 +327,11 @@ export function MeuRequerimentoPanel() {
         </div>
       </div>
 
-      {/* Grade de Disponibilidade (mesmo visual do RelatorioIndividual.jsx) */}
+      {/* Grade Mensal de Disponibilidade (01..28/29/30/31) */}
       <AvailabilityGridCard
-        cycleDays={diasCiclo}
-        title={`Grade de Disponibilidade — Ciclo ${cicloAtual?.nome_ciclo || ''}`}
+        cycleDays={diasMes}
+        title={`Grade de Disponibilidade — ${mesAtual?.mes_label || ''}`}
+        ocultarLegendasExtra={true}
         onCellClick={janelaAberta ? alternarCelula : undefined}
         getCellOverride={({ dateKey, turno }) => {
           const val = mapaGrade[`${dateKey}|${turno}`];
@@ -345,7 +345,7 @@ export function MeuRequerimentoPanel() {
         }}
       />
 
-      {/* Carimbo da Assinatura Vigente (se já assinado) */}
+      {/* Carimbo da Assinatura Vigente */}
       {assinaturaVigente && (
         <div style={{
           background: '#f0fdf4', border: '1px solid #86efac', borderRadius: '14px',

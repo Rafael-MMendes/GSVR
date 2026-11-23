@@ -2,6 +2,7 @@
 
 const db = require('../db');
 const { auditLog } = require('../utils/helpers');
+const { CycleEngine } = require('../services/CycleEngine');
 const {
   TEXTO_DECLARACAO_LEGAL,
   TEXTO_REFERENCIA_LEGAL,
@@ -20,7 +21,63 @@ const TURNOS_PERMITIDOS = new Set([
   '01:00 ÀS 07:00'
 ]);
 
+const MESES_NOMES = [
+  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
+];
+
 const requerimentoDigitalController = {};
+
+function formatarMesReferenciaExtenso(mesRef) {
+  const [anoStr, mesStr] = String(mesRef || '').split('-');
+  const mesIdx = Number(mesStr) - 1;
+  if (!anoStr || mesIdx < 0 || mesIdx > 11) return String(mesRef || '');
+  return `${MESES_NOMES[mesIdx]}/${anoStr}`;
+}
+
+function obterLimitesMes(mesRef) {
+  const [anoStr, mesStr] = String(mesRef || '').split('-');
+  const ano = Number(anoStr);
+  const mes = Number(mesStr);
+  const ultimoDia = new Date(ano, mes, 0).getDate();
+  return {
+    ano,
+    mes,
+    ultimoDia,
+    data_inicio: `${anoStr}-${mesStr}-01`,
+    data_fim: `${anoStr}-${mesStr}-${String(ultimoDia).padStart(2, '0')}`
+  };
+}
+
+/**
+ * Localiza na tabela CICLOS os dois ciclos operacionais que cobrem um Mês de Referência (YYYY-MM).
+ */
+async function localizarCiclosDoMes(mesRef) {
+  const { ano, mes } = obterLimitesMes(mesRef);
+  const engine = await CycleEngine.fromDatabase(db);
+  const boundsAnterior = engine.getCycleBoundsAnterior(ano, mes);
+  const boundsCorrente = engine.getCycleBoundsCorrente(ano, mes);
+
+  const cicloAnterior = await db.get(
+    `SELECT id_ciclo, TO_CHAR(data_inicio, 'DD/MM/YYYY') || ' a ' || TO_CHAR(data_fim, 'DD/MM/YYYY') AS nome_ciclo,
+            TO_CHAR(data_inicio, 'YYYY-MM-DD') AS data_inicio, TO_CHAR(data_fim, 'YYYY-MM-DD') AS data_fim, status
+     FROM CICLOS
+     WHERE data_inicio = $1::date AND data_fim = $2::date
+     LIMIT 1`,
+    [boundsAnterior.data_inicio, boundsAnterior.data_fim]
+  );
+
+  const cicloCorrente = await db.get(
+    `SELECT id_ciclo, TO_CHAR(data_inicio, 'DD/MM/YYYY') || ' a ' || TO_CHAR(data_fim, 'DD/MM/YYYY') AS nome_ciclo,
+            TO_CHAR(data_inicio, 'YYYY-MM-DD') AS data_inicio, TO_CHAR(data_fim, 'YYYY-MM-DD') AS data_fim, status
+     FROM CICLOS
+     WHERE data_inicio = $1::date AND data_fim = $2::date
+     LIMIT 1`,
+    [boundsCorrente.data_inicio, boundsCorrente.data_fim]
+  );
+
+  return { engine, boundsAnterior, boundsCorrente, cicloAnterior, cicloCorrente };
+}
 
 async function obterConfiguracaoAtual() {
   const row = await db.get('SELECT * FROM CONFIGURACAO_INSTITUCIONAL WHERE id_config = 1');
@@ -106,6 +163,7 @@ requerimentoDigitalController.salvarConfiguracaoInstitucional = async (req, res)
 
 /**
  * GET /api/requerimentos/janelas
+ * Lista todas as janelas configuradas por Mês de Referência (YYYY-MM).
  */
 requerimentoDigitalController.listarJanelas = async (req, res) => {
   try {
@@ -114,27 +172,28 @@ requerimentoDigitalController.listarJanelas = async (req, res) => {
 
     const { rows } = await db.query(`
       SELECT
-        c.id_ciclo,
-        c.nome_ciclo,
-        c.data_inicio,
-        c.data_fim,
-        c.status AS status_ciclo,
         j.id_janela,
+        j.mes_referencia,
+        j.id_ciclo_anterior,
+        j.id_ciclo_corrente,
         j.abertura_em,
         j.fechamento_em,
         COALESCE(j.ativo, FALSE) AS ativo,
         j.updated_at,
-        (SELECT COUNT(*)::int FROM REQUERIMENTOS r WHERE r.id_ciclo = c.id_ciclo AND r.origem_cadastro = 'PORTAL_WEB') AS total_portal,
-        (SELECT COUNT(*)::int FROM REQUERIMENTOS r WHERE r.id_ciclo = c.id_ciclo AND r.origem_cadastro = 'PDF') AS total_pdf,
-        (SELECT COUNT(*)::int FROM REQUERIMENTOS r WHERE r.id_ciclo = c.id_ciclo AND r.origem_cadastro = 'MISTO') AS total_misto
-      FROM CICLOS c
-      LEFT JOIN JANELA_REQUERIMENTO j ON j.id_ciclo = c.id_ciclo
-      ORDER BY c.data_inicio DESC
+        TO_CHAR(ca.data_inicio, 'DD/MM/YYYY') || ' a ' || TO_CHAR(ca.data_fim, 'DD/MM/YYYY') AS ciclo_anterior_nome,
+        TO_CHAR(cc.data_inicio, 'DD/MM/YYYY') || ' a ' || TO_CHAR(cc.data_fim, 'DD/MM/YYYY') AS ciclo_corrente_nome,
+        (SELECT COUNT(DISTINCT ar.id_militar)::int FROM ASSINATURAS_REQUERIMENTO ar WHERE ar.mes_referencia = j.mes_referencia AND ar.vigente = TRUE) AS total_portal
+      FROM JANELA_REQUERIMENTO j
+      LEFT JOIN CICLOS ca ON ca.id_ciclo = j.id_ciclo_anterior
+      LEFT JOIN CICLOS cc ON cc.id_ciclo = j.id_ciclo_corrente
+      WHERE j.mes_referencia IS NOT NULL
+      ORDER BY j.mes_referencia DESC
     `);
 
     const dados = rows.map((r) => ({
       ...r,
-      status_janela: calcularStatusJanela(r.id_janela ? r : null, agora)
+      mes_label: formatarMesReferenciaExtenso(r.mes_referencia),
+      status_janela: calcularStatusJanela(r, agora)
     }));
 
     res.json({ success: true, agora_servidor: agora.toISOString(), data: dados });
@@ -144,17 +203,25 @@ requerimentoDigitalController.listarJanelas = async (req, res) => {
 };
 
 /**
- * PUT /api/requerimentos/janelas/:id_ciclo
+ * PUT /api/requerimentos/janelas/:mes_referencia
+ * Configura/libera a janela para um Mês de Referência (YYYY-MM).
+ * REGRA OBRIGATÓRIA: exige que os 2 ciclos operacionais que cobrem o mês já estejam cadastrados em CICLOS.
  */
 requerimentoDigitalController.salvarJanela = async (req, res) => {
   try {
-    const idCiclo = Number(req.params.id_ciclo);
+    const mesReferencia = String(req.params.mes_referencia || req.body?.mes_referencia || '').trim();
     const { abertura_em, fechamento_em, ativo } = req.body || {};
 
-    if (!idCiclo || !abertura_em || !fechamento_em) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mesReferencia)) {
       return res.status(400).json({
         success: false,
-        error: { code: 'VALIDATION_ERROR', message: 'Ciclo, data/hora de abertura e fechamento são obrigatórios.' }
+        error: { code: 'VALIDATION_ERROR', message: 'Mês de referência inválido. Use o formato YYYY-MM (ex.: 2026-12).' }
+      });
+    }
+    if (!abertura_em || !fechamento_em) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Data/hora de abertura e fechamento são obrigatórias.' }
       });
     }
 
@@ -167,29 +234,60 @@ requerimentoDigitalController.salvarJanela = async (req, res) => {
       });
     }
 
+    // Validação obrigatória: os 2 ciclos que cobrem o mês devem existir em CICLOS
+    const { boundsAnterior, boundsCorrente, cicloAnterior, cicloCorrente } = await localizarCiclosDoMes(mesReferencia);
+    const faltantes = [];
+    if (!cicloAnterior) faltantes.push(`${boundsAnterior.data_inicio} a ${boundsAnterior.data_fim}`);
+    if (!cicloCorrente) faltantes.push(`${boundsCorrente.data_inicio} a ${boundsCorrente.data_fim}`);
+
+    if (faltantes.length > 0) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: 'CYCLES_MISSING',
+          message: `Não é possível liberar o requerimento para ${formatarMesReferenciaExtenso(mesReferencia)}. Cadastre antes o(s) ciclo(s): ${faltantes.join(' e ')}.`
+        }
+      });
+    }
+
     await db.query(`
-      INSERT INTO JANELA_REQUERIMENTO (id_ciclo, abertura_em, fechamento_em, ativo, atualizado_por, updated_at)
-      VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)
-      ON CONFLICT (id_ciclo) DO UPDATE SET
+      INSERT INTO JANELA_REQUERIMENTO (
+        mes_referencia, id_ciclo, id_ciclo_anterior, id_ciclo_corrente,
+        abertura_em, fechamento_em, ativo, atualizado_por, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP)
+      ON CONFLICT (mes_referencia) WHERE mes_referencia IS NOT NULL DO UPDATE SET
+        id_ciclo = EXCLUDED.id_ciclo,
+        id_ciclo_anterior = EXCLUDED.id_ciclo_anterior,
+        id_ciclo_corrente = EXCLUDED.id_ciclo_corrente,
         abertura_em = EXCLUDED.abertura_em,
         fechamento_em = EXCLUDED.fechamento_em,
         ativo = EXCLUDED.ativo,
         atualizado_por = EXCLUDED.atualizado_por,
         updated_at = CURRENT_TIMESTAMP
-    `, [idCiclo, dtAbertura, dtFechamento, Boolean(ativo), req.user?.id || null]);
+    `, [
+      mesReferencia,
+      cicloCorrente.id_ciclo,
+      cicloAnterior.id_ciclo,
+      cicloCorrente.id_ciclo,
+      dtAbertura,
+      dtFechamento,
+      Boolean(ativo),
+      req.user?.id || null
+    ]);
 
     await auditLog('JANELA_REQUERIMENTO_SALVA', req.user, req.ip, {
-      id_ciclo: idCiclo,
-      abertura_em: dtAbertura.toISOString(),
-      fechamento_em: dtFechamento.toISOString(),
+      mes_referencia: mesReferencia,
+      id_ciclo_anterior: cicloAnterior.id_ciclo,
+      id_ciclo_corrente: cicloCorrente.id_ciclo,
       ativo: Boolean(ativo)
     });
 
-    const janela = await db.get('SELECT * FROM JANELA_REQUERIMENTO WHERE id_ciclo = $1', [idCiclo]);
+    const janela = await db.get('SELECT * FROM JANELA_REQUERIMENTO WHERE mes_referencia = $1', [mesReferencia]);
     res.json({
       success: true,
       data: {
         ...janela,
+        mes_label: formatarMesReferenciaExtenso(mesReferencia),
         status_janela: calcularStatusJanela(janela, new Date())
       }
     });
@@ -200,11 +298,12 @@ requerimentoDigitalController.salvarJanela = async (req, res) => {
 
 /**
  * GET /api/meu-requerimento/status
+ * Retorna janelas por Mês de Referência (YYYY-MM) com grade completa do mês (01..28/29/30/31).
  */
 requerimentoDigitalController.obterMeuStatus = async (req, res) => {
   try {
     const militar = await db.get(
-      `SELECT id_militar, posto_graduacao, nome_guerra, nome_completo, cpf, matricula, numero_ordem, opm, motorista
+      `SELECT id_militar, posto_graduacao, nome_guerra, nome_completo, cpf, matricula, numero_ordem, rgpm, opm, motorista
        FROM EFETIVO
        WHERE cpf = $1 OR matricula = $2 OR numero_ordem = $2
        LIMIT 1`,
@@ -222,66 +321,65 @@ requerimentoDigitalController.obterMeuStatus = async (req, res) => {
     const agora = agoraRes?.agora ? new Date(agoraRes.agora) : new Date();
     const configuracao = await obterConfiguracaoAtual();
 
-    const { rows: ciclosJanelas } = await db.query(`
-      SELECT
-        c.id_ciclo, c.nome_ciclo, c.data_inicio, c.data_fim, c.status AS status_ciclo,
-        j.id_janela, j.abertura_em, j.fechamento_em, COALESCE(j.ativo, FALSE) AS ativo
-      FROM CICLOS c
-      JOIN JANELA_REQUERIMENTO j ON j.id_ciclo = c.id_ciclo
-      ORDER BY c.data_inicio DESC
+    const { rows: janelasRows } = await db.query(`
+      SELECT id_janela, mes_referencia, id_ciclo_anterior, id_ciclo_corrente,
+             abertura_em, fechamento_em, COALESCE(ativo, FALSE) AS ativo
+      FROM JANELA_REQUERIMENTO
+      WHERE mes_referencia IS NOT NULL
+      ORDER BY mes_referencia DESC
     `);
 
-    const ciclos = [];
-    for (const cj of ciclosJanelas) {
-      const statusJanela = calcularStatusJanela(cj, agora);
-      const reqRow = await db.get(
-        `SELECT id_requerimento, numero_requerimento, origem_cadastro, concorre_motorista, data_criacao
-         FROM REQUERIMENTOS
-         WHERE id_militar = $1 AND id_ciclo = $2
-         LIMIT 1`,
-        [militar.id_militar, cj.id_ciclo]
+    const meses = [];
+    for (const j of janelasRows) {
+      const limites = obterLimitesMes(j.mes_referencia);
+      const statusJanela = calcularStatusJanela(j, agora);
+
+      // Consolida disponibilidades do militar dentro do mês inteiro (01..ultimoDia)
+      const { rows: dispRows } = await db.query(
+        `SELECT TO_CHAR(dr.dia_mes, 'YYYY-MM-DD') AS dia_mes,
+                dr.horario_turno, dr.marcado_disponivel, dr.marcado_servico_ordinario, dr.motorista,
+                r.numero_requerimento, r.concorre_motorista, r.origem_cadastro
+         FROM DISPONIBILIDADE_REQUERIMENTO dr
+         JOIN REQUERIMENTOS r ON r.id_requerimento = dr.id_requerimento
+         WHERE r.id_militar = $1
+           AND dr.ativo = TRUE
+           AND dr.dia_mes BETWEEN $2::date AND $3::date`,
+        [militar.id_militar, limites.data_inicio, limites.data_fim]
       );
 
-      let grade = [];
-      let assinatura = null;
+      const grade = dispRows
+        .filter((d) => d.marcado_disponivel || d.marcado_servico_ordinario)
+        .map((d) => ({
+          dia_mes: d.dia_mes,
+          horario_turno: d.horario_turno,
+          tipo: d.marcado_servico_ordinario ? 'S' : 'X'
+        }));
 
-      if (reqRow) {
-        const { rows: dispRows } = await db.query(
-          `SELECT dia_mes, horario_turno, marcado_disponivel, marcado_servico_ordinario, motorista
-           FROM DISPONIBILIDADE_REQUERIMENTO
-           WHERE id_requerimento = $1 AND ativo = TRUE`,
-          [reqRow.id_requerimento]
-        );
-        grade = dispRows
-          .filter((d) => d.marcado_disponivel || d.marcado_servico_ordinario)
-          .map((d) => ({
-            dia_mes: String(d.dia_mes).slice(0, 10),
-            horario_turno: d.horario_turno,
-            tipo: d.marcado_servico_ordinario ? 'S' : 'X'
-          }));
+      const assinatura = await db.get(
+        `SELECT id_assinatura, versao, numero_requerimento, codigo_identificador, codigo_verificador,
+                codigo_crc, hash_sha256, assinado_em, snapshot_documento
+         FROM ASSINATURAS_REQUERIMENTO
+         WHERE id_militar = $1 AND mes_referencia = $2 AND vigente = TRUE
+         ORDER BY versao DESC LIMIT 1`,
+        [militar.id_militar, j.mes_referencia]
+      );
 
-        assinatura = await db.get(
-          `SELECT id_assinatura, versao, numero_requerimento, codigo_identificador, codigo_verificador,
-                  codigo_crc, hash_sha256, assinado_em, snapshot_documento
-           FROM ASSINATURAS_REQUERIMENTO
-           WHERE id_requerimento = $1 AND vigente = TRUE
-           ORDER BY versao DESC LIMIT 1`,
-          [reqRow.id_requerimento]
-        );
-      }
+      const concorreMot = assinatura
+        ? Boolean((typeof assinatura.snapshot_documento === 'string' ? JSON.parse(assinatura.snapshot_documento) : assinatura.snapshot_documento)?.concorre_motorista)
+        : Boolean(dispRows.some((d) => d.concorre_motorista || d.motorista) || militar.motorista === 'Sim');
 
-      ciclos.push({
-        id_ciclo: cj.id_ciclo,
-        nome_ciclo: cj.nome_ciclo,
-        data_inicio: String(cj.data_inicio).slice(0, 10),
-        data_fim: String(cj.data_fim).slice(0, 10),
-        abertura_em: cj.abertura_em,
-        fechamento_em: cj.fechamento_em,
-        ativo: cj.ativo,
+      meses.push({
+        mes_referencia: j.mes_referencia,
+        mes_label: formatarMesReferenciaExtenso(j.mes_referencia),
+        data_inicio: limites.data_inicio,
+        data_fim: limites.data_fim,
+        abertura_em: j.abertura_em,
+        fechamento_em: j.fechamento_em,
+        ativo: j.ativo,
         status_janela: statusJanela,
-        requerimento: reqRow ? {
-          ...reqRow,
-          concorre_motorista: Boolean(reqRow.concorre_motorista || (militar.motorista === 'Sim')),
+        requerimento: (grade.length > 0 || assinatura) ? {
+          numero_requerimento: assinatura?.numero_requerimento || dispRows[0]?.numero_requerimento || null,
+          concorre_motorista: concorreMot,
           grade,
           assinatura
         } : null
@@ -297,7 +395,7 @@ requerimentoDigitalController.obterMeuStatus = async (req, res) => {
         referencia: TEXTO_REFERENCIA_LEGAL,
         declaracao: TEXTO_DECLARACAO_LEGAL
       },
-      ciclos
+      meses
     });
   } catch (e) {
     res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: e.message } });
@@ -305,13 +403,21 @@ requerimentoDigitalController.obterMeuStatus = async (req, res) => {
 };
 
 /**
- * POST /api/meu-requerimento/:id_ciclo/assinar
+ * POST /api/meu-requerimento/:mes_referencia/assinar
+ * Assina o requerimento mensal (01..ultimoDia), gera 1 número único e 1 assinatura,
+ * e fragmenta os dias nos 2 ciclos operacionais (anterior e corrente) via CycleEngine.
  */
 requerimentoDigitalController.assinarMeuRequerimento = async (req, res) => {
   try {
-    const idCiclo = Number(req.params.id_ciclo);
+    const mesReferencia = String(req.params.mes_referencia || '').trim();
     const { concorre_motorista, grade, senha, aceite_declaracao } = req.body || {};
 
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mesReferencia)) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Mês de referência inválido.' }
+      });
+    }
     if (!aceite_declaracao) {
       return res.status(400).json({
         success: false,
@@ -331,25 +437,15 @@ requerimentoDigitalController.assinarMeuRequerimento = async (req, res) => {
       });
     }
 
-    // 1. Validar janela no relógio do servidor
+    // 1. Validar janela aberta no relógio do servidor
     const janela = await db.get(
-      `SELECT j.*, c.nome_ciclo, c.data_inicio, c.data_fim, NOW() AS agora
-       FROM JANELA_REQUERIMENTO j
-       JOIN CICLOS c ON c.id_ciclo = j.id_ciclo
-       WHERE j.id_ciclo = $1`,
-      [idCiclo]
+      `SELECT *, NOW() AS agora FROM JANELA_REQUERIMENTO WHERE mes_referencia = $1`,
+      [mesReferencia]
     );
-    if (!janela) {
+    if (!janela || calcularStatusJanela(janela, new Date(janela.agora)) !== 'ABERTA') {
       return res.status(403).json({
         success: false,
-        error: { code: 'WINDOW_CLOSED', message: 'Nenhuma janela de liberação configurada para este ciclo.' }
-      });
-    }
-    const statusJanela = calcularStatusJanela(janela, new Date(janela.agora));
-    if (statusJanela !== 'ABERTA') {
-      return res.status(403).json({
-        success: false,
-        error: { code: 'WINDOW_CLOSED', message: 'O prazo para envio/edição de requerimentos neste ciclo está encerrado.' }
+        error: { code: 'WINDOW_CLOSED', message: 'O prazo para envio/edição de requerimentos neste mês está encerrado.' }
       });
     }
 
@@ -363,9 +459,9 @@ requerimentoDigitalController.assinarMeuRequerimento = async (req, res) => {
       });
     }
 
-    // 3. Buscar dados completos do militar autenticado
+    // 3. Buscar militar autenticado
     const militar = await db.get(
-      `SELECT id_militar, posto_graduacao, nome_guerra, nome_completo, cpf, matricula, numero_ordem, opm, motorista
+      `SELECT id_militar, posto_graduacao, nome_guerra, nome_completo, cpf, matricula, numero_ordem, rgpm, opm, motorista
        FROM EFETIVO
        WHERE cpf = $1 OR matricula = $2 OR numero_ordem = $2
        LIMIT 1`,
@@ -378,9 +474,9 @@ requerimentoDigitalController.assinarMeuRequerimento = async (req, res) => {
       });
     }
 
-    // 4. Validar itens da grade (datas dentro do ciclo e turnos válidos)
-    const inicioCiclo = String(janela.data_inicio).slice(0, 10);
-    const fimCiclo = String(janela.data_fim).slice(0, 10);
+    // 4. Validar dias dentro do mês de referência (01..ultimoDia)
+    const limites = obterLimitesMes(mesReferencia);
+    const engine = await CycleEngine.fromDatabase(db);
     const gradeLimpa = [];
     const vistos = new Set();
 
@@ -388,7 +484,7 @@ requerimentoDigitalController.assinarMeuRequerimento = async (req, res) => {
       const dia = String(item.dia_mes || '').slice(0, 10);
       const turno = String(item.horario_turno || '').trim();
       const tipo = item.tipo === 'S' ? 'S' : 'X';
-      if (!dia || dia < inicioCiclo || dia > fimCiclo) continue;
+      if (!dia || dia < limites.data_inicio || dia > limites.data_fim) continue;
       if (!TURNOS_PERMITIDOS.has(turno)) continue;
       const chave = `${dia}|${turno}`;
       if (vistos.has(chave)) continue;
@@ -399,7 +495,7 @@ requerimentoDigitalController.assinarMeuRequerimento = async (req, res) => {
     if (!gradeLimpa.some((g) => g.tipo === 'X')) {
       return res.status(400).json({
         success: false,
-        error: { code: 'VALIDATION_ERROR', message: 'Nenhum horário disponível (X) válido dentro do período do ciclo.' }
+        error: { code: 'VALIDATION_ERROR', message: 'Nenhum horário disponível (X) válido dentro do mês de referência.' }
       });
     }
 
@@ -407,81 +503,101 @@ requerimentoDigitalController.assinarMeuRequerimento = async (req, res) => {
     const motorBool = Boolean(concorre_motorista);
     const assinadoEm = new Date(janela.agora).toISOString();
 
-    // 5. Upsert em REQUERIMENTOS + DISPONIBILIDADE_REQUERIMENTO + ASSINATURAS_REQUERIMENTO
-    let reqRow = await db.get(
-      'SELECT id_requerimento, numero_requerimento, origem_cadastro FROM REQUERIMENTOS WHERE id_militar = $1 AND id_ciclo = $2',
-      [militar.id_militar, idCiclo]
+    // 5. Número único do requerimento para o mês
+    const assinaturaAnterior = await db.get(
+      `SELECT numero_requerimento, versao FROM ASSINATURAS_REQUERIMENTO
+       WHERE id_militar = $1 AND mes_referencia = $2
+       ORDER BY versao DESC LIMIT 1`,
+      [militar.id_militar, mesReferencia]
     );
+    const numeroRequerimento = assinaturaAnterior?.numero_requerimento || await gerarNumeroRequerimento(db, limites.ano);
+    const novaVersao = Number(assinaturaAnterior?.versao || 0) + 1;
 
-    let idRequerimento;
-    let numeroRequerimento;
-
-    if (!reqRow) {
-      numeroRequerimento = await gerarNumeroRequerimento(db, new Date(janela.data_inicio).getFullYear());
-      const ins = await db.query(
-        `INSERT INTO REQUERIMENTOS (id_militar, id_ciclo, id_usuario_criacao, numero_requerimento, origem_cadastro, concorre_motorista)
-         VALUES ($1, $2, $3, $4, 'PORTAL_WEB', $5)
-         RETURNING id_requerimento`,
-        [militar.id_militar, idCiclo, req.user.id, numeroRequerimento, motorBool]
-      );
-      idRequerimento = ins.rows[0].id_requerimento;
-    } else {
-      idRequerimento = reqRow.id_requerimento;
-      numeroRequerimento = reqRow.numero_requerimento || await gerarNumeroRequerimento(db, new Date(janela.data_inicio).getFullYear());
-      const novaOrigem = reqRow.origem_cadastro === 'PDF' ? 'MISTO' : (reqRow.origem_cadastro || 'PORTAL_WEB');
-      await db.query(
-        `UPDATE REQUERIMENTOS
-         SET numero_requerimento = $1, origem_cadastro = $2, concorre_motorista = $3
-         WHERE id_requerimento = $4`,
-        [numeroRequerimento, novaOrigem, motorBool, idRequerimento]
-      );
-    }
-
-    // Desmarca marcações anteriores antes de aplicar a grade atual (preservando FKs em ESCALA_PLANEJAMENTO)
-    await db.query(
-      `UPDATE DISPONIBILIDADE_REQUERIMENTO
-       SET marcado_disponivel = FALSE, marcado_servico_ordinario = FALSE, motorista = $2
-       WHERE id_requerimento = $1`,
-      [idRequerimento, motorBool]
-    );
-
+    // 6. Fragmentar dias do mês nos 2 ciclos vinculados (anterior: 01..15, corrente: 16..31)
+    const itensAnterior = [];
+    const itensCorrente = [];
     for (const item of gradeLimpa) {
-      const isDisp = item.tipo === 'X';
-      const isOrd = item.tipo === 'S';
-      await db.query(
-        `INSERT INTO DISPONIBILIDADE_REQUERIMENTO
-           (id_requerimento, dia_mes, horario_turno, marcado_disponivel, marcado_servico_ordinario, ativo, motorista)
-         VALUES ($1, $2, $3, $4, $5, TRUE, $6)
-         ON CONFLICT (id_requerimento, dia_mes, horario_turno)
-         DO UPDATE SET
-           marcado_disponivel = EXCLUDED.marcado_disponivel,
-           marcado_servico_ordinario = EXCLUDED.marcado_servico_ordinario,
-           ativo = TRUE,
-           motorista = EXCLUDED.motorista`,
-        [idRequerimento, item.dia_mes, item.horario_turno, isDisp, isOrd, motorBool]
-      );
+      const diaNum = Number(item.dia_mes.slice(8, 10));
+      if (engine.getSegmento(diaNum) === 'anterior') itensAnterior.push(item);
+      else itensCorrente.push(item);
     }
 
-    // 6. Versionar e registrar assinatura eletrônica imutável
-    const ultVersao = await db.get(
-      'SELECT COALESCE(MAX(versao), 0)::int AS max_v FROM ASSINATURAS_REQUERIMENTO WHERE id_requerimento = $1',
-      [idRequerimento]
-    );
-    const novaVersao = Number(ultVersao?.max_v || 0) + 1;
+    const paresCiclo = [
+      { idCiclo: janela.id_ciclo_anterior, itens: itensAnterior },
+      { idCiclo: janela.id_ciclo_corrente, itens: itensCorrente }
+    ];
 
+    let idRequerimentoPrincipal = null;
+
+    for (const par of paresCiclo) {
+      if (!par.idCiclo) continue;
+      let reqRow = await db.get(
+        'SELECT id_requerimento, origem_cadastro FROM REQUERIMENTOS WHERE id_militar = $1 AND id_ciclo = $2',
+        [militar.id_militar, par.idCiclo]
+      );
+
+      let idReq;
+      if (!reqRow) {
+        if (par.itens.length === 0) continue;
+        const ins = await db.query(
+          `INSERT INTO REQUERIMENTOS (id_militar, id_ciclo, id_usuario_criacao, numero_requerimento, origem_cadastro, concorre_motorista, mes_referencia)
+           VALUES ($1, $2, $3, $4, 'PORTAL_WEB', $5, $6)
+           RETURNING id_requerimento`,
+          [militar.id_militar, par.idCiclo, req.user.id, numeroRequerimento, motorBool, mesReferencia]
+        );
+        idReq = ins.rows[0].id_requerimento;
+      } else {
+        idReq = reqRow.id_requerimento;
+        const novaOrigem = reqRow.origem_cadastro === 'PDF' ? 'MISTO' : (reqRow.origem_cadastro || 'PORTAL_WEB');
+        await db.query(
+          `UPDATE REQUERIMENTOS
+           SET numero_requerimento = $1, origem_cadastro = $2, concorre_motorista = $3, mes_referencia = $4
+           WHERE id_requerimento = $5`,
+          [numeroRequerimento, novaOrigem, motorBool, mesReferencia, idReq]
+        );
+      }
+
+      if (!idRequerimentoPrincipal) idRequerimentoPrincipal = idReq;
+
+      // Limpa marcações anteriores apenas dentro deste mês de referência
+      await db.query(
+        `UPDATE DISPONIBILIDADE_REQUERIMENTO
+         SET marcado_disponivel = FALSE, marcado_servico_ordinario = FALSE, motorista = $2
+         WHERE id_requerimento = $1 AND dia_mes BETWEEN $3::date AND $4::date`,
+        [idReq, motorBool, limites.data_inicio, limites.data_fim]
+      );
+
+      for (const item of par.itens) {
+        await db.query(
+          `INSERT INTO DISPONIBILIDADE_REQUERIMENTO
+             (id_requerimento, dia_mes, horario_turno, marcado_disponivel, marcado_servico_ordinario, ativo, motorista)
+           VALUES ($1, $2, $3, $4, $5, TRUE, $6)
+           ON CONFLICT (id_requerimento, dia_mes, horario_turno)
+           DO UPDATE SET
+             marcado_disponivel = EXCLUDED.marcado_disponivel,
+             marcado_servico_ordinario = EXCLUDED.marcado_servico_ordinario,
+             ativo = TRUE,
+             motorista = EXCLUDED.motorista`,
+          [idReq, item.dia_mes, item.horario_turno, item.tipo === 'X', item.tipo === 'S', motorBool]
+        );
+      }
+    }
+
+    // 7. Registrar assinatura eletrônica única para o mês inteiro
     await db.query(
-      'UPDATE ASSINATURAS_REQUERIMENTO SET vigente = FALSE WHERE id_requerimento = $1 AND vigente = TRUE',
-      [idRequerimento]
+      'UPDATE ASSINATURAS_REQUERIMENTO SET vigente = FALSE WHERE id_militar = $1 AND mes_referencia = $2 AND vigente = TRUE',
+      [militar.id_militar, mesReferencia]
     );
 
     const snapshot = montarSnapshotDocumento({
       numero_requerimento: numeroRequerimento,
       militar,
       ciclo: {
-        id_ciclo: idCiclo,
-        nome_ciclo: janela.nome_ciclo,
-        data_inicio: inicioCiclo,
-        data_fim: fimCiclo
+        id_ciclo: janela.id_ciclo_corrente,
+        nome_ciclo: formatarMesReferenciaExtenso(mesReferencia),
+        mes_referencia: mesReferencia,
+        data_inicio: limites.data_inicio,
+        data_fim: limites.data_fim
       },
       configuracao,
       concorre_motorista: motorBool,
@@ -490,23 +606,24 @@ requerimentoDigitalController.assinarMeuRequerimento = async (req, res) => {
     });
 
     const hashSha256 = calcularHashSnapshot(snapshot);
-    const codigos = gerarCodigosVerificacao(hashSha256, idRequerimento, novaVersao);
+    const codigos = gerarCodigosVerificacao(hashSha256, idRequerimentoPrincipal || 1, novaVersao);
     const ipOrigem = req.ip || req.headers['x-forwarded-for'] || null;
     const userAgent = req.headers['user-agent'] || null;
 
     const insAssinatura = await db.query(
       `INSERT INTO ASSINATURAS_REQUERIMENTO (
-        id_requerimento, versao, id_usuario_assinante, id_militar, numero_requerimento,
+        id_requerimento, versao, id_usuario_assinante, id_militar, numero_requerimento, mes_referencia,
         codigo_identificador, codigo_verificador, codigo_crc, hash_sha256,
         snapshot_documento, assinado_em, ip_origem, user_agent, vigente
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,TRUE)
-      RETURNING id_assinatura, versao, numero_requerimento, codigo_identificador, codigo_verificador, codigo_crc, hash_sha256, assinado_em, snapshot_documento`,
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,TRUE)
+      RETURNING id_assinatura, versao, numero_requerimento, mes_referencia, codigo_identificador, codigo_verificador, codigo_crc, hash_sha256, assinado_em, snapshot_documento`,
       [
-        idRequerimento,
+        idRequerimentoPrincipal,
         novaVersao,
         req.user.id,
         militar.id_militar,
         numeroRequerimento,
+        mesReferencia,
         codigos.codigo_identificador,
         codigos.codigo_verificador,
         codigos.codigo_crc,
@@ -519,16 +636,16 @@ requerimentoDigitalController.assinarMeuRequerimento = async (req, res) => {
     );
 
     await auditLog('REQUERIMENTO_ASSINADO_ELETRONICAMENTE', req.user, ipOrigem, {
-      id_requerimento: idRequerimento,
+      id_requerimento: idRequerimentoPrincipal,
+      mes_referencia: mesReferencia,
       numero_requerimento: numeroRequerimento,
-      versao: novaVersao,
-      codigo_identificador: codigos.codigo_identificador
+      versao: novaVersao
     });
 
     res.json({
       success: true,
       data: {
-        id_requerimento: idRequerimento,
+        id_requerimento: idRequerimentoPrincipal,
         numero_requerimento: numeroRequerimento,
         assinatura: insAssinatura.rows[0]
       }
@@ -545,13 +662,14 @@ requerimentoDigitalController.assinarMeuRequerimento = async (req, res) => {
 requerimentoDigitalController.obterDocumentoAssinadoAdmin = async (req, res) => {
   try {
     const idReq = Number(req.params.id);
+    const reqInfo = await db.get('SELECT id_militar, numero_requerimento, mes_referencia FROM REQUERIMENTOS WHERE id_requerimento = $1', [idReq]);
     const assinatura = await db.get(
-      `SELECT id_assinatura, id_requerimento, versao, numero_requerimento, codigo_identificador,
+      `SELECT id_assinatura, id_requerimento, versao, numero_requerimento, mes_referencia, codigo_identificador,
               codigo_verificador, codigo_crc, hash_sha256, assinado_em, snapshot_documento
        FROM ASSINATURAS_REQUERIMENTO
-       WHERE id_requerimento = $1 AND vigente = TRUE
+       WHERE (id_requerimento = $1 OR ($2::text IS NOT NULL AND numero_requerimento = $2)) AND vigente = TRUE
        ORDER BY versao DESC LIMIT 1`,
-      [idReq]
+      [idReq, reqInfo?.numero_requerimento || null]
     );
     if (!assinatura) {
       return res.status(404).json({
