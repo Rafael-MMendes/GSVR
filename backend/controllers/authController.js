@@ -6,6 +6,7 @@ const { cleanCPF, isValidCPF, formatCPF } = require('../utils/cpf');
 const { generateSecret, generateTOTP, verifyTOTP, getOtpAuthUrl } = require('../utils/totp');
 const { generateToken, hashToken, validatePasswordRules, auditLog } = require('../utils/helpers');
 const { issueSessionTokens, JWT_SECRET, JWT_EXPIRES_IN, BCRYPT_ROUNDS, REFRESH_EXPIRES_DAYS, getUserRoles, getUserPermissions } = require('../middleware/auth');
+const { isAclHabilitado, autenticarNoAcl } = require('../services/AclAuthServico');
 
 const authController = {};
 
@@ -41,6 +42,96 @@ authController.login = async (req, res, next) => {
       user = await db.get('SELECT * FROM users WHERE cpf = $1 OR numero_ordem = $1', [cleanedCpf]);
     } else {
       user = await db.get('SELECT * FROM users WHERE numero_ordem = $1', [String(rawIdent).trim()]);
+    }
+
+    // ============================================================
+    // AUTENTICAÇÃO DELEGADA AO ACL (FONTE DE VERDADE ÚNICA)
+    // ============================================================
+    if (isAclHabilitado()) {
+      const identificadorAcl = isCpfFormat ? cleanedCpf : String(rawIdent).trim();
+      const aclResp = await autenticarNoAcl(identificadorAcl, password);
+
+      if (aclResp.indisponivel) {
+        let isSuperUser = false;
+        if (user) {
+          const rolesUsuario = await getUserRoles(user.id);
+          isSuperUser = rolesUsuario.some((r) => String(r.nome || r).toUpperCase() === 'SUPERUSER');
+        }
+        if (!isSuperUser) {
+          auditLog(user?.id || null, 'LOGIN_ACL_UNAVAILABLE', { cpf: cleanedCpf, ip, erro: aclResp.erro }, 'FAILED');
+          return res.status(503).json({
+            success: false,
+            error: {
+              code: 'ACL_UNAVAILABLE',
+              message: 'Sistema de autenticação central (ACL) temporariamente indisponível. Tente novamente em instantes.'
+            }
+          });
+        }
+        auditLog(user.id, 'LOGIN_FALLBACK_SUPERUSER_ACL_OFFLINE', { cpf: user.cpf, ip, erro: aclResp.erro });
+      } else if (!aclResp.autenticado) {
+        auditLog(user?.id || null, 'LOGIN_FAILED_ACL', { cpf: cleanedCpf, numero_ordem: rawIdent, ip, userAgent }, 'FAILED');
+        return res.status(401).json({
+          success: false,
+          error: { code: 'AUTH_FAILED', message: 'CPF ou senha incorretos.' }
+        });
+      } else {
+        if (!user && isCpfFormat) {
+          const militar = await db.get(
+            'SELECT id_militar, nome_completo, nome_guerra, matricula, numero_ordem, cpf FROM EFETIVO WHERE cpf = $1 LIMIT 1',
+            [cleanedCpf]
+          );
+          const nomeUsuario = militar?.nome_completo || militar?.nome_guerra || `Militar ${cleanedCpf}`;
+          const numOrdem = militar?.numero_ordem || militar?.matricula || cleanedCpf;
+          const ins = await db.query(
+            `INSERT INTO users (cpf, numero_ordem, nome, senha_definida, primeiro_acesso_concluido, ativo, origem_autenticacao)
+             VALUES ($1, $2, $3, TRUE, TRUE, TRUE, 'ACL')
+             RETURNING *`,
+            [cleanedCpf, numOrdem, nomeUsuario]
+          );
+          user = ins.rows?.[0];
+          auditLog(user?.id || null, 'USER_AUTO_PROVISIONED_ACL', { cpf: cleanedCpf, ip });
+        }
+
+        if (!user) {
+          return res.status(401).json({
+            success: false,
+            error: { code: 'AUTH_FAILED', message: 'Usuário não localizado no GSVR.' }
+          });
+        }
+
+        if (user.bloqueado || user.status === 'bloqueado') {
+          auditLog(user.id, 'LOGIN_BLOCKED', { cpf: user.cpf, numero_ordem: user.numero_ordem, ip, userAgent }, 'FAILED');
+          return res.status(403).json({
+            success: false,
+            error: { code: 'ACCOUNT_BLOCKED', message: 'Conta bloqueada por motivo de segurança. Contate o administrador.' }
+          });
+        }
+
+        await db.run(
+          `UPDATE users
+           SET origem_autenticacao = 'ACL',
+               tentativas_falhas = 0,
+               bloqueado_ate = NULL,
+               senha_definida = TRUE,
+               primeiro_acesso_concluido = TRUE,
+               updated_at = NOW()
+           WHERE id = $1`,
+          [user.id]
+        );
+
+        if (user.mfa_enabled && user.mfa_secret) {
+          const mfaTempToken = jwt.sign({ userId: user.id, purpose: 'MFA_VERIFY' }, JWT_SECRET, { expiresIn: '5m' });
+          auditLog(user.id, 'MFA_CHALLENGE_ISSUED', { cpf: user.cpf, ip });
+          return res.json({
+            success: true,
+            mfa_required: true,
+            mfa_token: mfaTempToken,
+            message: 'Autenticação em duas etapas requerida.'
+          });
+        }
+
+        return await issueSessionTokens(user, req, res);
+      }
     }
 
     if (!user) {

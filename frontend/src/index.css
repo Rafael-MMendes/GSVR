@@ -31,6 +31,20 @@ html {
   --card-bg: #FFFFFF;
 }
 
+/* Paleta exclusiva para o ambiente de DESENVOLVIMENTO (dev-gsvr) */
+:root[data-env="dev"] {
+  --bg-dark: #ECFDF5;           /* Emerald 50 - Fundo distinto */
+  --bg-panel: #F0FDFA;          /* Teal 50 - Paineis */
+  --text-main: #134E4A;         /* Teal 900 */
+  --text-muted: #475569;        /* Slate 600 */
+  --primary: #0F766E;           /* Teal 700 - Cor primaria exclusiva DEV */
+  --primary-hover: #115E59;     /* Teal 800 */
+  --border-color: #CCFBF1;      /* Teal 100 */
+  --glass-bg: rgba(240, 253, 250, 0.88);
+  --glass-border: 1px solid #99F6E4;
+  --card-bg: #FFFFFF;
+}
+
 * {
   box-sizing: border-box;
   margin: 0;

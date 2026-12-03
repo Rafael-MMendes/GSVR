@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const { isAclHabilitado, autenticarNoAcl } = require('./AclAuthServico');
 
 let bcrypt = null;
 try {
@@ -18,6 +19,11 @@ const TEXTO_DECLARACAO_LEGAL =
   'declaro estar apto para o serviço operacional, não estar agregado, em gozo de qualquer tipo de licença ou férias, nem cumprindo ' +
   'punição disciplinar e trabalhei efetivamente 30 (trinta) horas semanais, no mínimo, tendo total assiduidade nas minhas atividades ' +
   'administrativas e operacionais nos 30 (trinta) dias anteriores à data do serviço pretendido.';
+
+const TEXTO_DECLARACAO_EXCLUSAO =
+  'Declaro, para os devidos fins administrativos e operacionais, que manifesto formalmente a minha desistência ' +
+  'de concorrer às escalas do Serviço Voluntário Remunerado (SVR) nos dias e horários assinalados com "D" na grade abaixo, ' +
+  'estando ciente de que a exclusão somente se aplica a datas futuras nas quais não me encontro previamente escalado.';
 
 const TEXTO_REFERENCIA_LEGAL =
   'Art. 5, inc I da Lei nº 7.581 de 7 de fevereiro de 2014 alterada pela Lei nº 7.952 de 12 de dezembro de 2017 e Art. 3º, §1º do Decreto Estadual nº 35.142 de 15 de agosto de 2014.';
@@ -72,6 +78,8 @@ async function gerarNumeroRequerimento(dbOrClient, anoReferencia) {
  */
 function montarSnapshotDocumento({
   numero_requerimento,
+  tipo_requerimento = 'INCLUSAO',
+  motivo_desistencia = null,
   militar,
   ciclo,
   configuracao,
@@ -79,21 +87,24 @@ function montarSnapshotDocumento({
   grade,
   assinado_em
 }) {
+  const isExclusao = tipo_requerimento === 'EXCLUSAO';
   const gradeNormalizada = (Array.isArray(grade) ? grade : [])
     .map((item) => ({
       dia_mes: String(item.dia_mes).slice(0, 10),
       horario_turno: String(item.horario_turno || '').trim(),
-      tipo: item.tipo === 'S' ? 'S' : 'X'
+      tipo: item.tipo === 'D' ? 'D' : item.tipo === 'S' ? 'S' : 'X'
     }))
     .sort((a, b) => (a.dia_mes + a.horario_turno).localeCompare(b.dia_mes + b.horario_turno));
 
-  return {
+  const snapshot = {
     versao_esquema: 1,
     numero_requerimento,
     assinado_em,
-    assunto: 'Inclusão em Escala de Serviço Voluntário Remunerado',
+    assunto: isExclusao
+      ? 'Exclusão de Disponibilidade em Escala de Serviço Voluntário Remunerado'
+      : 'Inclusão em Escala de Serviço Voluntário Remunerado',
     referencia_legal: TEXTO_REFERENCIA_LEGAL,
-    declaracao_legal: TEXTO_DECLARACAO_LEGAL,
+    declaracao_legal: isExclusao ? TEXTO_DECLARACAO_EXCLUSAO : TEXTO_DECLARACAO_LEGAL,
     institucional: {
       comandante_nome: configuracao?.comandante_nome || 'PEDRO BARBOSA DE OLIVEIRA JÚNIOR',
       comandante_posto_quadro: configuracao?.comandante_posto_quadro || 'Ten Cel QOEM',
@@ -121,6 +132,13 @@ function montarSnapshotDocumento({
     concorre_motorista: Boolean(concorre_motorista),
     grade: gradeNormalizada
   };
+
+  if (isExclusao) {
+    snapshot.tipo_requerimento = 'EXCLUSAO';
+    snapshot.motivo_desistencia = String(motivo_desistencia || '').trim();
+  }
+
+  return snapshot;
 }
 
 /**
@@ -128,6 +146,13 @@ function montarSnapshotDocumento({
  */
 async function verificarSenhaUsuario(senhaInformada, usuarioDb) {
   if (!senhaInformada || !usuarioDb) return false;
+  if (isAclHabilitado() && usuarioDb.origem_autenticacao === 'ACL') {
+    const ident = usuarioDb.cpf || usuarioDb.numero_ordem;
+    if (ident) {
+      const respAcl = await autenticarNoAcl(ident, senhaInformada);
+      return Boolean(respAcl.autenticado);
+    }
+  }
   const hashArmazenado = usuarioDb.password_hash || usuarioDb.password;
   if (!hashArmazenado) return false;
   if (bcrypt && /^\$2[aby]\$/.test(hashArmazenado)) {
@@ -151,6 +176,7 @@ function calcularStatusJanela(janela, agora = new Date()) {
 
 module.exports = {
   TEXTO_DECLARACAO_LEGAL,
+  TEXTO_DECLARACAO_EXCLUSAO,
   TEXTO_REFERENCIA_LEGAL,
   serializarCanonico,
   calcularHashSnapshot,

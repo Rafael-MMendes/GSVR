@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
-import { Search, Trash2, Plus, Eye, X, FolderOpen, Upload, FileText, Ban, Edit2, Info, Download } from 'lucide-react';
+import { Search, Trash2, Plus, Eye, X, FolderOpen, Upload, FileText, Ban, Edit2, Info, Download, Unlock } from 'lucide-react';
 import { maskPhone, formatPhone, compareByRank, MILITARY_RANK_ORDER } from '../utils/formatters';
 
 import { API_URL, getApiBaseUrl } from '../utils/apiConfig';
@@ -592,7 +592,37 @@ export function RequerimentosAdmin({ user }) {
         border: '1px solid var(--border-color)'
       }}>
         <h2 style={{ margin: 0, fontSize: '1.25rem' }}>Gestão de Requerimentos</h2>
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <button
+            className="btn btn-primary"
+            onClick={async () => {
+              const mes = prompt('Informe o Mês de Referência (AAAA-MM) para baixar todos os PDFs assinados:', new Date().toISOString().slice(0, 7));
+              if (!mes) return;
+              try {
+                const resp = await requerimentoDigitalApi.obterDadosPdfsLote(mes.trim());
+                const lista = resp?.data || [];
+                if (lista.length === 0) {
+                  alert(`Nenhuma assinatura digital vigente encontrada para ${mes}.`);
+                  return;
+                }
+                for (const item of lista) {
+                  await exportarPdfRequerimentoAssinado(item);
+                }
+              } catch (err) {
+                alert(err?.response?.data?.error?.message || 'Erro ao baixar PDFs em lote.');
+              }
+            }}
+            style={{
+              width: 'auto',
+              background: '#0D3878',
+              color: 'white',
+              border: 'none'
+            }}
+            title="Baixar todos os PDFs de requerimentos digitais assinados do mês"
+          >
+            <Download size={18} style={{ marginRight: '0.5rem' }} />
+            <span>Baixar Todos PDFs</span>
+          </button>
           <button
             className="btn btn-primary"
             onClick={openFolderModal}
@@ -739,23 +769,55 @@ export function RequerimentosAdmin({ user }) {
                       >
                         <Ban size={16} />
                       </button>
-                      {v.tem_assinatura_digital && (
-                        <button
-                          className="action-btn"
-                          onClick={async () => {
-                            try {
-                              const resp = await requerimentoDigitalApi.obterDocumentoAssinadoAdmin(v.id);
-                              await exportarPdfRequerimentoAssinado(resp?.data);
-                            } catch (err) {
-                              alert(err?.response?.data?.error?.message || 'Erro ao baixar PDF assinado.');
+                      <button
+                        className="action-btn"
+                        onClick={async () => {
+                          const mesDefault = v.mes_referencia || new Date().toISOString().slice(0, 7);
+                          const mes = prompt(`Liberar preenchimento individual para ${v.posto_graduacao || ''} ${v.nome_guerra || v.nome_completo || ''}.\nInforme o Mês de Referência (AAAA-MM):`, mesDefault);
+                          if (!mes) return;
+                          const horasStr = prompt('Por quantas horas deseja liberar a janela individual?', '24');
+                          const horas = Math.max(1, Number(horasStr) || 24);
+                          const agora = new Date();
+                          const fim = new Date(agora.getTime() + horas * 3600 * 1000);
+                          try {
+                            await requerimentoDigitalApi.salvarLiberacaoIndividual(mes.trim(), {
+                              id_militar: v.id_militar,
+                              data_abertura: agora.toISOString(),
+                              data_fechamento: fim.toISOString(),
+                              status: 'ABERTA',
+                              motivo: `Liberação individual no grid (${horas}h)`
+                            });
+                            alert(`Liberação individual concedida por ${horas}h para ${mes.trim()}.`);
+                          } catch (err) {
+                            alert(err?.response?.data?.error?.message || 'Erro ao conceder liberação individual.');
+                          }
+                        }}
+                        title="Liberação Individual de Requerimento Digital"
+                        style={{ color: '#059669' }}
+                      >
+                        <Unlock size={16} />
+                      </button>
+                      <button
+                        className="action-btn"
+                        onClick={async () => {
+                          try {
+                            let resp = null;
+                            if (v.tem_assinatura_digital && v.id) {
+                              resp = await requerimentoDigitalApi.obterDocumentoAssinadoAdmin(v.id);
+                            } else {
+                              const mes = v.mes_referencia || new Date().toISOString().slice(0, 7);
+                              resp = await requerimentoDigitalApi.obterDadosPdfMilitar(v.id_militar, mes);
                             }
-                          }}
-                          title={`Baixar PDF Assinado (${v.numero_requerimento || v.origem_cadastro})`}
-                          style={{ color: '#0D3878' }}
-                        >
-                          <Download size={16} />
-                        </button>
-                      )}
+                            await exportarPdfRequerimentoAssinado(resp?.data);
+                          } catch (err) {
+                            alert(err?.response?.data?.error?.message || 'Nenhuma assinatura digital vigente encontrada para gerar o PDF deste militar.');
+                          }
+                        }}
+                        title={`Baixar PDF do Requerimento (${v.numero_requerimento || v.origem_cadastro || 'Digital'})`}
+                        style={{ color: '#0D3878' }}
+                      >
+                        <Download size={16} />
+                      </button>
                       <button
                         className="action-btn action-btn-danger"
                         onClick={() => handleDelete(v.id)}

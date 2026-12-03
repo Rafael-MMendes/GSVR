@@ -1,0 +1,87 @@
+# ==============================================================================
+# GSVR - Docker Compose para Ambiente de DESENVOLVIMENTO / STAGING NO SERVIDOR
+# ------------------------------------------------------------------------------
+# Este arquivo garante isolamento total em relacao ao ambiente de Producao:
+# - Contêineres com sufixo -dev (ft-postgres-dev, ft-backend-dev, ft-frontend-dev)
+# - Portas exclusivas: Backend (3002), Frontend (5174), Postgres interno
+# - Rede dedicada (ft-network-dev) e conexao com nginx-npm_default para Nginx Proxy Manager
+# - Volume de banco de dados exclusivo (gsvr-dev_pgdata), protegendo os dados de producao
+# ==============================================================================
+
+services:
+  postgres-dev:
+    image: postgres:16-alpine
+    container_name: ft-postgres-dev
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      POSTGRES_DB: ${DB_NAME:-escala_ft_dev}
+    volumes:
+      - pgdata_dev:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-escala_ft_dev}" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - ft-network-dev
+
+  backend-dev:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: ft-backend-dev
+    restart: unless-stopped
+    command: node server.js
+    environment:
+      DB_HOST: postgres-dev
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-postgres}
+      DB_NAME: ${DB_NAME:-escala_ft_dev}
+      DB_PORT: 5432
+      PORT: 3001
+      NODE_ENV: development
+      JWT_SECRET: ${JWT_SECRET:-gsvr_jwt_dev_secret_chave_temporaria_2026}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://dev-gsvr.192.168.1.89.nip.io,http://dev-gsvr.192.168.1.89.nip.io,http://192.168.1.89:5174,https://dev-gsvr.45.234.245.204.nip.io:36419,http://dev-gsvr.45.234.245.204.nip.io:36419}
+    ports:
+      - "3002:3001"
+    depends_on:
+      postgres-dev:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "wget -qO- http://127.0.0.1:3001/api/health || exit 1" ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    volumes:
+      - ./backend/uploads:/usr/src/app/uploads
+    networks:
+      - ft-network-dev
+      - nginx-npm_default
+
+  frontend-dev:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+    container_name: ft-frontend-dev
+    restart: unless-stopped
+    ports:
+      - "5174:80"
+    depends_on:
+      backend-dev:
+        condition: service_healthy
+    networks:
+      - ft-network-dev
+      - nginx-npm_default
+
+volumes:
+  pgdata_dev:
+    name: gsvr-dev_pgdata
+
+networks:
+  ft-network-dev:
+    name: gsvr-dev_ft-network
+    driver: bridge
+  nginx-npm_default:
+    external: true

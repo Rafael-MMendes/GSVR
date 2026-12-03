@@ -5,6 +5,7 @@ const { auditLog } = require('../utils/helpers');
 const CycleEngine = require('../services/CycleEngine');
 const {
   TEXTO_DECLARACAO_LEGAL,
+  TEXTO_DECLARACAO_EXCLUSAO,
   TEXTO_REFERENCIA_LEGAL,
   calcularHashSnapshot,
   gerarCodigosVerificacao,
@@ -64,7 +65,7 @@ async function localizarCiclosDoMes(mesRef) {
      FROM CICLOS
      WHERE data_inicio = $1::date AND data_fim = $2::date
      LIMIT 1`,
-    [boundsAnterior.data_inicio, boundsAnterior.data_fim]
+    [boundsAnterior.inicio, boundsAnterior.fim]
   );
 
   const cicloCorrente = await db.get(
@@ -73,7 +74,7 @@ async function localizarCiclosDoMes(mesRef) {
      FROM CICLOS
      WHERE data_inicio = $1::date AND data_fim = $2::date
      LIMIT 1`,
-    [boundsCorrente.data_inicio, boundsCorrente.data_fim]
+    [boundsCorrente.inicio, boundsCorrente.fim]
   );
 
   return { engine, boundsAnterior, boundsCorrente, cicloAnterior, cicloCorrente };
@@ -237,8 +238,8 @@ requerimentoDigitalController.salvarJanela = async (req, res) => {
     // Validação obrigatória: os 2 ciclos que cobrem o mês devem existir em CICLOS
     const { boundsAnterior, boundsCorrente, cicloAnterior, cicloCorrente } = await localizarCiclosDoMes(mesReferencia);
     const faltantes = [];
-    if (!cicloAnterior) faltantes.push(`${boundsAnterior.data_inicio} a ${boundsAnterior.data_fim}`);
-    if (!cicloCorrente) faltantes.push(`${boundsCorrente.data_inicio} a ${boundsCorrente.data_fim}`);
+    if (!cicloAnterior) faltantes.push(`${boundsAnterior.inicio} a ${boundsAnterior.fim}`);
+    if (!cicloCorrente) faltantes.push(`${boundsCorrente.inicio} a ${boundsCorrente.fim}`);
 
     if (faltantes.length > 0) {
       return res.status(400).json({
@@ -334,33 +335,53 @@ requerimentoDigitalController.obterMeuStatus = async (req, res) => {
       const limites = obterLimitesMes(j.mes_referencia);
       const statusJanela = calcularStatusJanela(j, agora);
 
-      // Consolida disponibilidades do militar dentro do mês inteiro (01..ultimoDia)
+      // Consolida disponibilidades (X, S e D) do militar dentro do mês inteiro (01..ultimoDia)
       const { rows: dispRows } = await db.query(
         `SELECT TO_CHAR(dr.dia_mes, 'YYYY-MM-DD') AS dia_mes,
-                dr.horario_turno, dr.marcado_disponivel, dr.marcado_servico_ordinario, dr.motorista,
+                dr.horario_turno, dr.marcado_disponivel, dr.marcado_servico_ordinario, dr.ativo, dr.motorista,
                 r.numero_requerimento, r.concorre_motorista, r.origem_cadastro
          FROM DISPONIBILIDADE_REQUERIMENTO dr
          JOIN REQUERIMENTOS r ON r.id_requerimento = dr.id_requerimento
          WHERE r.id_militar = $1
-           AND dr.ativo = TRUE
            AND dr.dia_mes BETWEEN $2::date AND $3::date`,
         [militar.id_militar, limites.data_inicio, limites.data_fim]
       );
 
       const grade = dispRows
-        .filter((d) => d.marcado_disponivel || d.marcado_servico_ordinario)
+        .filter((d) => d.marcado_disponivel || d.marcado_servico_ordinario || d.ativo === false)
         .map((d) => ({
           dia_mes: d.dia_mes,
           horario_turno: d.horario_turno,
-          tipo: d.marcado_servico_ordinario ? 'S' : 'X'
+          tipo: d.ativo === false ? 'D' : d.marcado_servico_ordinario ? 'S' : 'X'
         }));
+
+      const { rows: escaladosRows } = await db.query(
+        `SELECT DISTINCT TO_CHAR(data_servico, 'YYYY-MM-DD') AS dia_mes
+         FROM ESCALA_PLANEJAMENTO
+         WHERE id_militar = $1
+           AND data_servico BETWEEN $2::date AND $3::date`,
+        [militar.id_militar, limites.data_inicio, limites.data_fim]
+      );
+      const diasEscalados = escaladosRows.map((r) => r.dia_mes);
 
       const assinatura = await db.get(
         `SELECT id_assinatura, versao, numero_requerimento, codigo_identificador, codigo_verificador,
-                codigo_crc, hash_sha256, assinado_em, snapshot_documento
+                codigo_crc, hash_sha256, assinado_em, snapshot_documento,
+                COALESCE(tipo_requerimento, 'INCLUSAO') AS tipo_requerimento
          FROM ASSINATURAS_REQUERIMENTO
          WHERE id_militar = $1 AND mes_referencia = $2 AND vigente = TRUE
+           AND COALESCE(tipo_requerimento, 'INCLUSAO') = 'INCLUSAO'
          ORDER BY versao DESC LIMIT 1`,
+        [militar.id_militar, j.mes_referencia]
+      );
+
+      const { rows: assinaturasExclusao } = await db.query(
+        `SELECT id_assinatura, versao, numero_requerimento, codigo_identificador, codigo_verificador,
+                codigo_crc, hash_sha256, assinado_em, snapshot_documento, tipo_requerimento, motivo_desistencia
+         FROM ASSINATURAS_REQUERIMENTO
+         WHERE id_militar = $1 AND mes_referencia = $2 AND vigente = TRUE
+           AND tipo_requerimento = 'EXCLUSAO'
+         ORDER BY assinado_em DESC`,
         [militar.id_militar, j.mes_referencia]
       );
 
@@ -377,11 +398,13 @@ requerimentoDigitalController.obterMeuStatus = async (req, res) => {
         fechamento_em: j.fechamento_em,
         ativo: j.ativo,
         status_janela: statusJanela,
-        requerimento: (grade.length > 0 || assinatura) ? {
+        dias_escalados: diasEscalados,
+        requerimento: (grade.length > 0 || assinatura || assinaturasExclusao.length > 0) ? {
           numero_requerimento: assinatura?.numero_requerimento || dispRows[0]?.numero_requerimento || null,
           concorre_motorista: concorreMot,
           grade,
-          assinatura
+          assinatura,
+          assinaturas_exclusao: assinaturasExclusao
         } : null
       });
     }
@@ -393,7 +416,8 @@ requerimentoDigitalController.obterMeuStatus = async (req, res) => {
       configuracao,
       textos_legais: {
         referencia: TEXTO_REFERENCIA_LEGAL,
-        declaracao: TEXTO_DECLARACAO_LEGAL
+        declaracao: TEXTO_DECLARACAO_LEGAL,
+        declaracao_exclusao: TEXTO_DECLARACAO_EXCLUSAO
       },
       meses
     });
@@ -437,20 +461,15 @@ requerimentoDigitalController.assinarMeuRequerimento = async (req, res) => {
       });
     }
 
-    // 1. Validar janela aberta no relógio do servidor
+    // 1. Validar janela aberta no relógio do servidor (global OU liberação individual)
     const janela = await db.get(
       `SELECT *, NOW() AS agora FROM JANELA_REQUERIMENTO WHERE mes_referencia = $1`,
       [mesReferencia]
     );
-    if (!janela || calcularStatusJanela(janela, new Date(janela.agora)) !== 'ABERTA') {
-      return res.status(403).json({
-        success: false,
-        error: { code: 'WINDOW_CLOSED', message: 'O prazo para envio/edição de requerimentos neste mês está encerrado.' }
-      });
-    }
+    const janelaGlobalAberta = janela && calcularStatusJanela(janela, new Date(janela.agora)) === 'ABERTA';
 
     // 2. Validar senha do usuário logado
-    const usuarioDb = await db.get('SELECT id, cpf, numero_ordem, password, password_hash FROM users WHERE id = $1', [req.user.id]);
+    const usuarioDb = await db.get('SELECT id, cpf, numero_ordem, password, password_hash, origem_autenticacao FROM users WHERE id = $1', [req.user.id]);
     const senhaValida = await verificarSenhaUsuario(senha, usuarioDb);
     if (!senhaValida) {
       return res.status(401).json({
@@ -472,6 +491,21 @@ requerimentoDigitalController.assinarMeuRequerimento = async (req, res) => {
         success: false,
         error: { code: 'MILITAR_NOT_FOUND', message: 'Cadastro militar não localizado.' }
       });
+    }
+
+    if (!janelaGlobalAberta) {
+      const excecaoIndividual = await db.get(
+        `SELECT id_liberacao FROM LIBERACAO_INDIVIDUAL_REQUERIMENTO
+         WHERE mes_referencia = $1 AND id_militar = $2 AND status = 'ABERTA'
+           AND NOW() BETWEEN data_abertura AND data_fechamento`,
+        [mesReferencia, militar.id_militar]
+      );
+      if (!excecaoIndividual) {
+        return res.status(403).json({
+          success: false,
+          error: { code: 'WINDOW_CLOSED', message: 'O prazo para envio/edição de requerimentos neste mês está encerrado.' }
+        });
+      }
     }
 
     // 4. Validar dias dentro do mês de referência (01..ultimoDia)
@@ -528,6 +562,9 @@ requerimentoDigitalController.assinarMeuRequerimento = async (req, res) => {
     ];
 
     let idRequerimentoPrincipal = null;
+    let emTransacao = false;
+    await db.query('BEGIN');
+    emTransacao = true;
 
     for (const par of paresCiclo) {
       if (!par.idCiclo) continue;
@@ -583,9 +620,12 @@ requerimentoDigitalController.assinarMeuRequerimento = async (req, res) => {
       }
     }
 
-    // 7. Registrar assinatura eletrônica única para o mês inteiro
+    // 7. Registrar assinatura eletrônica única para o mês inteiro (apenas INCLUSAO)
     await db.query(
-      'UPDATE ASSINATURAS_REQUERIMENTO SET vigente = FALSE WHERE id_militar = $1 AND mes_referencia = $2 AND vigente = TRUE',
+      `UPDATE ASSINATURAS_REQUERIMENTO
+       SET vigente = FALSE
+       WHERE id_militar = $1 AND mes_referencia = $2 AND vigente = TRUE
+         AND COALESCE(tipo_requerimento, 'INCLUSAO') = 'INCLUSAO'`,
       [militar.id_militar, mesReferencia]
     );
 
@@ -635,6 +675,9 @@ requerimentoDigitalController.assinarMeuRequerimento = async (req, res) => {
       ]
     );
 
+    await db.query('COMMIT');
+    emTransacao = false;
+
     await auditLog('REQUERIMENTO_ASSINADO_ELETRONICAMENTE', req.user, ipOrigem, {
       id_requerimento: idRequerimentoPrincipal,
       mes_referencia: mesReferencia,
@@ -651,7 +694,266 @@ requerimentoDigitalController.assinarMeuRequerimento = async (req, res) => {
       }
     });
   } catch (e) {
+    if (typeof emTransacao !== 'undefined' && emTransacao) {
+      await db.query('ROLLBACK').catch(() => {});
+    }
     console.error('[REQUERIMENTO_DIGITAL] Erro ao assinar:', e);
+    res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: e.message } });
+  }
+};
+
+/**
+ * POST /api/meu-requerimento/:mes_referencia/exclusao/assinar
+ * Assina um Requerimento Digital de Exclusão de Disponibilidade (Desistência D).
+ * Permitido a qualquer momento para dias futuros em que o militar estava voluntário (X) e não foi escalado.
+ */
+requerimentoDigitalController.assinarExclusaoRequerimento = async (req, res) => {
+  try {
+    const mesReferencia = String(req.params.mes_referencia || '').trim();
+    const { itens_exclusao, motivo_desistencia, senha, aceite_declaracao } = req.body || {};
+
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mesReferencia)) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Mês de referência inválido.' }
+      });
+    }
+
+    const motivoLimpo = String(motivo_desistencia || '').trim();
+    if (motivoLimpo.length < 10) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Informe o motivo da desistência com pelo menos 10 caracteres.' }
+      });
+    }
+
+    if (!aceite_declaracao) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'É obrigatório confirmar a declaração de desistência antes de assinar.' }
+      });
+    }
+
+    if (!senha || !String(senha).trim()) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Informe sua senha de acesso para confirmar a assinatura eletrônica.' }
+      });
+    }
+
+    if (!Array.isArray(itens_exclusao) || itens_exclusao.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Selecione ao menos um dia/turno para desistência (D).' }
+      });
+    }
+
+    // 1. Validar senha do usuário logado
+    const usuarioDb = await db.get('SELECT id, cpf, numero_ordem, password, password_hash, origem_autenticacao FROM users WHERE id = $1', [req.user.id]);
+    const senhaValida = await verificarSenhaUsuario(senha, usuarioDb);
+    if (!senhaValida) {
+      return res.status(401).json({
+        success: false,
+        error: { code: 'INVALID_PASSWORD', message: 'Senha incorreta. Assinatura eletrônica não autorizada.' }
+      });
+    }
+
+    // 2. Buscar militar autenticado
+    const militar = await db.get(
+      `SELECT id_militar, posto_graduacao, nome_guerra, nome_completo, cpf, matricula, numero_ordem, rgpm, opm, motorista
+       FROM EFETIVO
+       WHERE cpf = $1 OR matricula = $2 OR numero_ordem = $2
+       LIMIT 1`,
+      [req.user.cpf || '', req.user.numero_ordem || '']
+    );
+    if (!militar) {
+      return res.status(404).json({
+        success: false,
+        error: { code: 'MILITAR_NOT_FOUND', message: 'Cadastro militar não localizado.' }
+      });
+    }
+
+    if (!janelaGlobalAberta) {
+      const excecaoIndividual = await db.get(
+        `SELECT id_liberacao FROM LIBERACAO_INDIVIDUAL_REQUERIMENTO
+         WHERE mes_referencia = $1 AND id_militar = $2 AND status = 'ABERTA'
+           AND NOW() BETWEEN data_abertura AND data_fechamento`,
+        [mesReferencia, militar.id_militar]
+      );
+      if (!excecaoIndividual) {
+        return res.status(403).json({
+          success: false,
+          error: { code: 'WINDOW_CLOSED', message: 'O prazo para envio/edição de requerimentos neste mês está encerrado.' }
+        });
+      }
+    }
+
+    // 3. Relógio do servidor e limites do mês
+    const relogio = await db.get(`SELECT NOW() AS agora, TO_CHAR(CURRENT_DATE, 'YYYY-MM-DD') AS hoje`);
+    const hojeStr = relogio?.hoje || new Date().toISOString().slice(0, 10);
+    const assinadoEm = relogio?.agora ? new Date(relogio.agora).toISOString() : new Date().toISOString();
+    const limites = obterLimitesMes(mesReferencia);
+
+    const itensLimpos = [];
+    const vistos = new Set();
+    for (const item of itens_exclusao) {
+      const dia = String(item.dia_mes || '').slice(0, 10);
+      const turno = String(item.horario_turno || '').trim();
+      if (!dia || dia < limites.data_inicio || dia > limites.data_fim) continue;
+      if (!TURNOS_PERMITIDOS.has(turno)) continue;
+      if (dia <= hojeStr) {
+        return res.status(400).json({
+          success: false,
+          error: { code: 'PAST_DATE_BLOCKED', message: `Não é permitido desistir de datas passadas ou do dia atual (${dia}).` }
+        });
+      }
+      const chave = `${dia}|${turno}`;
+      if (vistos.has(chave)) continue;
+      vistos.add(chave);
+      itensLimpos.push({ dia_mes: dia, horario_turno: turno, tipo: 'D' });
+    }
+
+    if (itensLimpos.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Nenhum dia/turno válido dentro do mês de referência foi selecionado para exclusão.' }
+      });
+    }
+
+    // 4. Bloquear desistência em dias nos quais o militar já está escalado
+    const datasSolicitadas = [...new Set(itensLimpos.map((i) => i.dia_mes))];
+    const { rows: escalados } = await db.query(
+      `SELECT DISTINCT TO_CHAR(data_servico, 'YYYY-MM-DD') AS dia_mes
+       FROM ESCALA_PLANEJAMENTO
+       WHERE id_militar = $1 AND data_servico = ANY($2::date[])`,
+      [militar.id_militar, datasSolicitadas]
+    );
+    if (escalados.length > 0) {
+      const listaDias = escalados.map((e) => e.dia_mes.split('-').reverse().join('/')).join(', ');
+      return res.status(409).json({
+        success: false,
+        error: {
+          code: 'DAY_ALREADY_SCHEDULED',
+          message: `Não é possível desistir do(s) dia(s) ${listaDias}, pois você já se encontra escalado. Procure a administração do GSVR.`
+        }
+      });
+    }
+
+    // 5. Atualizar DISPONIBILIDADE_REQUERIMENTO marcando ativo = FALSE e marcado_disponivel = FALSE
+    let idRequerimentoRef = null;
+    const itensEfetivados = [];
+    for (const item of itensLimpos) {
+      const upd = await db.query(
+        `UPDATE DISPONIBILIDADE_REQUERIMENTO dr
+         SET marcado_disponivel = FALSE,
+             ativo = FALSE,
+             observacoes = $4
+         FROM REQUERIMENTOS r
+         WHERE dr.id_requerimento = r.id_requerimento
+           AND r.id_militar = $1
+           AND dr.dia_mes = $2::date
+           AND dr.horario_turno = $3
+           AND dr.marcado_disponivel = TRUE
+           AND dr.ativo = TRUE
+         RETURNING dr.id_requerimento`,
+        [militar.id_militar, item.dia_mes, item.horario_turno, motivoLimpo]
+      );
+      if (upd.rows && upd.rows.length > 0) {
+        if (!idRequerimentoRef) idRequerimentoRef = upd.rows[0].id_requerimento;
+        itensEfetivados.push(item);
+      }
+    }
+
+    if (itensEfetivados.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: 'NO_ACTIVE_SLOTS',
+          message: 'Nenhum dos horários selecionados encontra-se ativo como disponível (X) para exclusão.'
+        }
+      });
+    }
+
+    // 6. Gerar número único, snapshot canônico e assinatura eletrônica de EXCLUSAO
+    const configuracao = await obterConfiguracaoAtual();
+    const numeroRequerimento = await gerarNumeroRequerimento(db, limites.ano);
+    const versaoRow = await db.get(
+      `SELECT COALESCE(MAX(versao), 0)::int AS max_versao
+       FROM ASSINATURAS_REQUERIMENTO
+       WHERE id_militar = $1 AND mes_referencia = $2 AND tipo_requerimento = 'EXCLUSAO'`,
+      [militar.id_militar, mesReferencia]
+    );
+    const novaVersao = Number(versaoRow?.max_versao || 0) + 1;
+
+    const snapshot = montarSnapshotDocumento({
+      numero_requerimento: numeroRequerimento,
+      tipo_requerimento: 'EXCLUSAO',
+      motivo_desistencia: motivoLimpo,
+      militar,
+      ciclo: {
+        id_ciclo: 0,
+        nome_ciclo: formatarMesReferenciaExtenso(mesReferencia),
+        mes_referencia: mesReferencia,
+        data_inicio: limites.data_inicio,
+        data_fim: limites.data_fim
+      },
+      configuracao,
+      concorre_motorista: militar.motorista === 'Sim',
+      grade: itensEfetivados,
+      assinado_em: assinadoEm
+    });
+
+    const hashSha256 = calcularHashSnapshot(snapshot);
+    const codigos = gerarCodigosVerificacao(hashSha256, (idRequerimentoRef || 1) + 50000, novaVersao);
+    const ipOrigem = req.ip || req.headers['x-forwarded-for'] || null;
+    const userAgent = req.headers['user-agent'] || null;
+
+    const insAssinatura = await db.query(
+      `INSERT INTO ASSINATURAS_REQUERIMENTO (
+        id_requerimento, versao, id_usuario_assinante, id_militar, numero_requerimento, mes_referencia,
+        tipo_requerimento, motivo_desistencia,
+        codigo_identificador, codigo_verificador, codigo_crc, hash_sha256,
+        snapshot_documento, assinado_em, ip_origem, user_agent, vigente
+      ) VALUES ($1,$2,$3,$4,$5,$6,'EXCLUSAO',$7,$8,$9,$10,$11,$12,$13,$14,$15,TRUE)
+      RETURNING id_assinatura, versao, numero_requerimento, mes_referencia, tipo_requerimento, motivo_desistencia,
+                codigo_identificador, codigo_verificador, codigo_crc, hash_sha256, assinado_em, snapshot_documento`,
+      [
+        idRequerimentoRef,
+        novaVersao,
+        req.user.id,
+        militar.id_militar,
+        numeroRequerimento,
+        mesReferencia,
+        motivoLimpo,
+        codigos.codigo_identificador,
+        codigos.codigo_verificador,
+        codigos.codigo_crc,
+        hashSha256,
+        JSON.stringify(snapshot),
+        assinadoEm,
+        ipOrigem,
+        userAgent
+      ]
+    );
+
+    await auditLog('REQUERIMENTO_EXCLUSAO_ASSINADO', req.user, ipOrigem, {
+      id_requerimento: idRequerimentoRef,
+      mes_referencia: mesReferencia,
+      numero_requerimento: numeroRequerimento,
+      quantidade_turnos: itensEfetivados.length,
+      motivo_desistencia: motivoLimpo
+    });
+
+    res.json({
+      success: true,
+      data: {
+        id_requerimento: idRequerimentoRef,
+        numero_requerimento: numeroRequerimento,
+        assinatura: insAssinatura.rows[0]
+      }
+    });
+  } catch (e) {
+    console.error('[REQUERIMENTO_DIGITAL] Erro ao assinar exclusão:', e);
     res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: e.message } });
   }
 };
@@ -750,10 +1052,161 @@ requerimentoDigitalController.verificarAutenticidadePublica = async (req, res) =
           opm: snap?.militar?.opm
         },
         ciclo: snap?.ciclo?.nome_ciclo,
-        comandante_destinatario: snap?.institucional?.comandante_nome
+        comandante_destinatario: snap?.institucional?.comandante_nome,
+        tipo_requerimento: snap?.tipo_requerimento || 'INCLUSAO',
+        motivo_desistencia: snap?.motivo_desistencia || null
       }
     });
   } catch (e) {
+    res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: e.message } });
+  }
+};
+
+/**
+ * GET /api/requerimentos/janelas/:mes_referencia/excecoes
+ * Lista liberações individuais de um mês de referência.
+ */
+requerimentoDigitalController.listarLiberacoesIndividuais = async (req, res) => {
+  try {
+    const mesReferencia = String(req.params.mes_referencia || '').trim();
+    const { rows } = await db.query(
+      `SELECT l.*, e.posto_graduacao, e.nome_guerra, e.nome_completo, e.matricula, e.cpf
+       FROM LIBERACAO_INDIVIDUAL_REQUERIMENTO l
+       JOIN EFETIVO e ON e.id_militar = l.id_militar
+       WHERE l.mes_referencia = $1
+       ORDER BY l.atualizado_em DESC`,
+      [mesReferencia]
+    );
+    res.json({ success: true, data: rows });
+  } catch (e) {
+    console.error('[LIBERACAO_INDIVIDUAL] Erro ao listar:', e);
+    res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: e.message } });
+  }
+};
+
+/**
+ * PUT /api/requerimentos/janelas/:mes_referencia/excecoes
+ * Cria ou atualiza liberação individual para um militar no mês de referência.
+ */
+requerimentoDigitalController.salvarLiberacaoIndividual = async (req, res) => {
+  try {
+    const mesReferencia = String(req.params.mes_referencia || '').trim();
+    const { id_militar, data_abertura, data_fechamento, status, motivo } = req.body || {};
+
+    if (!mesReferencia || !id_militar || !data_abertura || !data_fechamento) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Informe mes_referencia, id_militar, data_abertura e data_fechamento.' }
+      });
+    }
+
+    const statusFinal = status === 'ENCERRADA' ? 'ENCERRADA' : 'ABERTA';
+    const { rows } = await db.query(
+      `INSERT INTO LIBERACAO_INDIVIDUAL_REQUERIMENTO
+         (mes_referencia, id_militar, data_abertura, data_fechamento, status, motivo, id_usuario_liberacao)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (mes_referencia, id_militar)
+       DO UPDATE SET
+         data_abertura = EXCLUDED.data_abertura,
+         data_fechamento = EXCLUDED.data_fechamento,
+         status = EXCLUDED.status,
+         motivo = EXCLUDED.motivo,
+         id_usuario_liberacao = EXCLUDED.id_usuario_liberacao,
+         atualizado_em = NOW()
+       RETURNING *`,
+      [mesReferencia, Number(id_militar), data_abertura, data_fechamento, statusFinal, motivo || null, req.user.id]
+    );
+
+    res.json({ success: true, data: rows[0] });
+  } catch (e) {
+    console.error('[LIBERACAO_INDIVIDUAL] Erro ao salvar:', e);
+    res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: e.message } });
+  }
+};
+
+/**
+ * DELETE /api/requerimentos/janelas/:mes_referencia/excecoes/:id_militar
+ * Encerra/revoga a liberação individual do militar no mês.
+ */
+requerimentoDigitalController.revogarLiberacaoIndividual = async (req, res) => {
+  try {
+    const mesReferencia = String(req.params.mes_referencia || '').trim();
+    const idMilitar = Number(req.params.id_militar);
+    const { rows } = await db.query(
+      `UPDATE LIBERACAO_INDIVIDUAL_REQUERIMENTO
+       SET status = 'ENCERRADA', atualizado_em = NOW()
+       WHERE mes_referencia = $1 AND id_militar = $2
+       RETURNING *`,
+      [mesReferencia, idMilitar]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Liberação individual não encontrada.' } });
+    }
+    res.json({ success: true, data: rows[0] });
+  } catch (e) {
+    console.error('[LIBERACAO_INDIVIDUAL] Erro ao revogar:', e);
+    res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: e.message } });
+  }
+};
+
+/**
+ * GET /api/requerimentos/assinaturas/:id_militar/:mes_referencia/pdf-dados
+ * Retorna os dados da assinatura vigente de um militar para geração do PDF individual no Admin.
+ */
+requerimentoDigitalController.obterDadosPdfMilitar = async (req, res) => {
+  try {
+    const idMilitar = Number(req.params.id_militar);
+    const mesReferencia = String(req.params.mes_referencia || '').trim();
+
+    const assinatura = await db.get(
+      `SELECT id_assinatura, id_requerimento, versao, numero_requerimento, mes_referencia,
+              codigo_identificador, codigo_verificador, codigo_crc, hash_sha256,
+              assinado_em, snapshot_documento, tipo_requerimento
+       FROM ASSINATURAS_REQUERIMENTO
+       WHERE id_militar = $1 AND mes_referencia = $2 AND vigente = TRUE
+         AND COALESCE(tipo_requerimento, 'INCLUSAO') = 'INCLUSAO'
+       ORDER BY versao DESC LIMIT 1`,
+      [idMilitar, mesReferencia]
+    );
+
+    if (!assinatura) {
+      return res.status(404).json({
+        success: false,
+        error: { code: 'SIGNATURE_NOT_FOUND', message: 'Nenhuma assinatura digital vigente encontrada para este militar no mês.' }
+      });
+    }
+
+    res.json({ success: true, data: assinatura });
+  } catch (e) {
+    console.error('[PDF_INDIVIDUAL] Erro ao buscar dados:', e);
+    res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: e.message } });
+  }
+};
+
+/**
+ * GET /api/requerimentos/assinaturas/:mes_referencia/pdfs-lote
+ * Retorna todas as assinaturas vigentes do mês de referência para download em lote.
+ */
+requerimentoDigitalController.obterDadosPdfsLote = async (req, res) => {
+  try {
+    const mesReferencia = String(req.params.mes_referencia || '').trim();
+    const { rows } = await db.query(
+      `SELECT DISTINCT ON (ar.id_militar)
+              ar.id_assinatura, ar.id_militar, ar.id_requerimento, ar.versao,
+              ar.numero_requerimento, ar.mes_referencia,
+              ar.codigo_identificador, ar.codigo_verificador, ar.codigo_crc, ar.hash_sha256,
+              ar.assinado_em, ar.snapshot_documento,
+              e.posto_graduacao, e.nome_guerra, e.matricula
+       FROM ASSINATURAS_REQUERIMENTO ar
+       JOIN EFETIVO e ON e.id_militar = ar.id_militar
+       WHERE ar.mes_referencia = $1 AND ar.vigente = TRUE
+         AND COALESCE(ar.tipo_requerimento, 'INCLUSAO') = 'INCLUSAO'
+       ORDER BY ar.id_militar, ar.versao DESC`,
+      [mesReferencia]
+    );
+    res.json({ success: true, data: rows });
+  } catch (e) {
+    console.error('[PDF_LOTE] Erro ao buscar lote:', e);
     res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: e.message } });
   }
 };

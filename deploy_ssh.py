@@ -4,7 +4,7 @@ import time
 import paramiko
 
 def deploy():
-    hostname = '192.168.1.18'
+    hostname = '192.168.1.89'
     username = 'vps_9bpm'
     password = 'asdf1234'
     remote_base = '/home/vps_9bpm/projetos/GSVR - prod'
@@ -19,6 +19,13 @@ def deploy():
         ('backend/middleware/rateLimiter.js', f'{remote_base}/backend/middleware/rateLimiter.js'),
         ('backend/middleware/upload.js', f'{remote_base}/backend/middleware/upload.js'),
         ('backend/middleware/uploadValidation.js', f'{remote_base}/backend/middleware/uploadValidation.js'),
+        ('backend/middleware/swaggerAuth.js', f'{remote_base}/backend/middleware/swaggerAuth.js'),
+        ('backend/docs/openapi/index.js', f'{remote_base}/backend/docs/openapi/index.js'),
+        ('backend/docs/openapi/schemas.js', f'{remote_base}/backend/docs/openapi/schemas.js'),
+        ('backend/docs/openapi/paths/authRbacUsers.js', f'{remote_base}/backend/docs/openapi/paths/authRbacUsers.js'),
+        ('backend/docs/openapi/paths/efetivoOpmCiclos.js', f'{remote_base}/backend/docs/openapi/paths/efetivoOpmCiclos.js'),
+        ('backend/docs/openapi/paths/requerimentosVoluntarios.js', f'{remote_base}/backend/docs/openapi/paths/requerimentosVoluntarios.js'),
+        ('backend/docs/openapi/paths/escalasServicosRelatorios.js', f'{remote_base}/backend/docs/openapi/paths/escalasServicosRelatorios.js'),
         ('backend/scripts/provision_superuser.js', f'{remote_base}/backend/scripts/provision_superuser.js'),
         ('backend/scripts/migrate.js', f'{remote_base}/backend/scripts/migrate.js'),
         ('backend/scripts/backup_db.sh', f'{remote_base}/backend/scripts/backup_db.sh'),
@@ -69,6 +76,7 @@ def deploy():
         ('frontend/src/types/gsvr.types.ts', f'{remote_base}/frontend/src/types/gsvr.types.ts'),
         ('frontend/src/services/api.js', f'{remote_base}/frontend/src/services/api.js'),
         ('frontend/src/utils/cpf.js', f'{remote_base}/frontend/src/utils/cpf.js'),
+        ('frontend/src/utils/gerarPdfRequerimento.js', f'{remote_base}/frontend/src/utils/gerarPdfRequerimento.js'),
         ('frontend/src/utils/scheduleHelpers.js', f'{remote_base}/frontend/src/utils/scheduleHelpers.js'),
         ('frontend/src/App.jsx', f'{remote_base}/frontend/src/App.jsx'),
         ('docs/DIAGNOSTICO_OTIMIZACAO_EVOLUCAO.md', f'{remote_base}/docs/DIAGNOSTICO_OTIMIZACAO_EVOLUCAO.md'),

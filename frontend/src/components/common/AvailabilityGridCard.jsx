@@ -62,7 +62,7 @@ export function AvailabilityGridCard({
       return { bg: '#2563eb', border: '#1d4ed8', color: '#fff', symbol: '✕', title: 'Disponível' };
     }
     if (cell.ativo === false) {
-      return { bg: '#dc2626', border: '#b91c1c', color: '#fff', symbol: '✕', title: 'Desistência' };
+      return { bg: '#dc2626', border: '#b91c1c', color: '#fff', symbol: 'D', title: 'Desistência (D)' };
     }
     return null;
   };
@@ -87,7 +87,7 @@ export function AvailabilityGridCard({
             <span style={{ width: 12, height: 12, borderRadius: '3px', background: '#f97316' }} /> Serviço Ordinário (S)
           </span>
           <span style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            <span style={{ width: 12, height: 12, borderRadius: '3px', background: '#dc2626' }} /> Desistência
+            <span style={{ width: 12, height: 12, borderRadius: '3px', background: '#dc2626' }} /> Desistência (D)
           </span>
         </div>
       </div>

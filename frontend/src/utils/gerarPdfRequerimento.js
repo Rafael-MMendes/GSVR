@@ -1,4 +1,5 @@
 import jsPDF from 'jspdf';
+import QRCode from 'qrcode';
 
 const TURNOS_PADRAO = [
   '07:00 ÀS 13:00',
@@ -79,6 +80,8 @@ export async function exportarPdfRequerimentoAssinado(assinatura) {
   const grade = Array.isArray(snap.grade) ? snap.grade : [];
   const numeroReq = assinatura.numero_requerimento || snap.numero_requerimento || 'S/N';
   const concorreMotorista = Boolean(snap.concorre_motorista);
+  const isExclusao = (assinatura.tipo_requerimento || snap.tipo_requerimento) === 'EXCLUSAO';
+  const motivoDesistencia = assinatura.motivo_desistencia || snap.motivo_desistencia || '';
 
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageW = pdf.internal.pageSize.getWidth();
@@ -147,8 +150,13 @@ export async function exportarPdfRequerimentoAssinado(assinatura) {
   // 5. Corpo do Requerimento
   pdf.text('Senhor Comandante,', margem, y);
   y += 5;
-  const corpoTexto =
-    `Eu, ${mil.nome_completo || mil.nome_guerra || 'MILITAR'} - ${mil.posto_graduacao || ''}, ` +
+  const corpoTexto = isExclusao
+    ? `Eu, ${mil.nome_completo || mil.nome_guerra || 'MILITAR'} - ${mil.posto_graduacao || ''}, ` +
+    `portador do CPF: ${mil.cpf || '-'}, MAT. ${mil.matricula || '-'}, N.ORD. ${mil.numero_ordem || '-'}, ` +
+    `pertencente ao ${mil.opm || '9º BPM'}, venho mui respeitosamente requerer a V.S.ª a minha EXCLUSÃO DE DISPONIBILIDADE ` +
+    `para concorrer às escalas do Serviço Voluntário Remunerado (SVR) no mês ${ciclo.nome_ciclo || ''}, manifestando formalmente ` +
+    `a desistência nos dias e horários assinalados com "D" na grade abaixo:`
+    : `Eu, ${mil.nome_completo || mil.nome_guerra || 'MILITAR'} - ${mil.posto_graduacao || ''}, ` +
     `portador do CPF: ${mil.cpf || '-'}, MAT. ${mil.matricula || '-'}, N.ORD. ${mil.numero_ordem || '-'}, ` +
     `pertencente ao ${mil.opm || '9º BPM'}, venho mui respeitosamente requerer a V.S.ª, baseado nos termos da ` +
     `legislação em referência, a minha inclusão na relação de militares voluntários para concorrer às escalas do ` +
@@ -217,7 +225,10 @@ export async function exportarPdfRequerimentoAssinado(assinatura) {
     diasCiclo.forEach((d, idx) => {
       const x = margem + colTurnoW + colMotW + idx * colDiaW;
       const val = mapaGrade.get(`${d.iso}|${turno}`);
-      if (val === 'X') {
+      if (val === 'D') {
+        pdf.setFillColor(254, 226, 226);
+        pdf.rect(x, y, colDiaW, rowH, 'F');
+      } else if (val === 'X') {
         pdf.setFillColor(209, 250, 229);
         pdf.rect(x, y, colDiaW, rowH, 'F');
       } else if (val === 'S') {
@@ -227,22 +238,42 @@ export async function exportarPdfRequerimentoAssinado(assinatura) {
       pdf.line(x, y, x, y + rowH);
       if (val) {
         pdf.setFont('helvetica', 'bold');
-        pdf.setTextColor(val === 'S' ? 194 : 6, val === 'S' ? 65 : 95, val === 'S' ? 12 : 70);
+        if (val === 'D') pdf.setTextColor(185, 28, 28);
+        else if (val === 'S') pdf.setTextColor(194, 65, 12);
+        else pdf.setTextColor(6, 95, 70);
         pdf.text(val, x + colDiaW / 2, y + 3.8, { align: 'center' });
       }
     });
     y += rowH;
   });
 
-  // 8. Notas abaixo da grade
+  // 8. Notas abaixo da grade (ou Motivo da Desistência em caso de Exclusão)
   y += 4;
+  if (isExclusao && motivoDesistencia) {
+    pdf.setFillColor(254, 242, 242);
+    pdf.setDrawColor(252, 165, 165);
+    const motivoLinhas = pdf.splitTextToSize(`Motivo da Desistência: ${motivoDesistencia}`, larguraUtil - 6);
+    const boxH = motivoLinhas.length * 4.2 + 5;
+    pdf.rect(margem, y, larguraUtil, boxH, 'FD');
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(8.5);
+    pdf.setTextColor(153, 27, 27);
+    pdf.text(motivoLinhas, margem + 3, y + 4.5);
+    y += boxH + 3;
+  }
+
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(8);
   pdf.setTextColor(30, 41, 59);
-  const notas = [
-    '* Marcar acima com um X os horários em que há disponibilidade para ser escalado no Serviço Voluntário Remunerado e S para os dias e horários em que estiver de serviço.',
-    '* O serviço terá duração nos dias em que o militar for escalado de 6 (seis) horas contínuas.'
-  ];
+  const notas = isExclusao
+    ? [
+      '* Os dias e horários marcados com a letra D (vermelho) indicam desistência formal da disponibilidade anteriormente registrada.',
+      '* A exclusão de disponibilidade aplica-se exclusivamente a datas futuras nas quais o militar não se encontre escalado.'
+    ]
+    : [
+      '* Marcar acima com um X os horários em que há disponibilidade para ser escalado no Serviço Voluntário Remunerado e S para os dias e horários em que estiver de serviço.',
+      '* O serviço terá duração nos dias em que o militar for escalado de 6 (seis) horas contínuas.'
+    ];
   for (const nota of notas) {
     const linhasNota = pdf.splitTextToSize(nota, larguraUtil);
     pdf.text(linhasNota, margem, y);
@@ -254,7 +285,7 @@ export async function exportarPdfRequerimentoAssinado(assinatura) {
   pdf.setFontSize(8.5);
   const declLinhas = pdf.splitTextToSize(
     snap.declaracao_legal ||
-      'Em atendimento ao que prescreve os incisos II, III, IV e VI, do Art. 5º da Lei Estadual nº 7.581, de 07 de fevereiro de 2014, declaro estar apto para o serviço operacional, não estar agregado, em gozo de qualquer tipo de licença ou férias, nem cumprindo punição disciplinar e trabalhei efetivamente 30 (trinta) horas semanais, no mínimo, tendo total assiduidade nas minhas atividades administrativas e operacionais nos 30 (trinta) dias anteriores à data do serviço pretendido.',
+    'Em atendimento ao que prescreve os incisos II, III, IV e VI, do Art. 5º da Lei Estadual nº 7.581, de 07 de fevereiro de 2014, declaro estar apto para o serviço operacional, não estar agregado, em gozo de qualquer tipo de licença ou férias, nem cumprindo punição disciplinar e trabalhei efetivamente 30 (trinta) horas semanais, no mínimo, tendo total assiduidade nas minhas atividades administrativas e operacionais nos 30 (trinta) dias anteriores à data do serviço pretendido.',
     larguraUtil
   );
   pdf.text(declLinhas, margem, y);
@@ -278,33 +309,90 @@ export async function exportarPdfRequerimentoAssinado(assinatura) {
     pdf.addPage();
     y = 20;
   }
-  const boxH = 34;
-  pdf.setDrawColor(100, 116, 139);
-  pdf.setFillColor(248, 250, 252);
-  pdf.roundedRect(margem, y, larguraUtil, boxH, 2, 2, 'FD');
+  // Quadro de Assinatura Eletrônica (Layout 2x2 institucional estilo SISDOC aprimorado)
+  const urlBase = `${window.location.origin}/?verificar_req=${encodeURIComponent(assinatura.codigo_identificador || '')}&v=${encodeURIComponent(assinatura.codigo_verificador || '')}&crc=${encodeURIComponent(assinatura.codigo_crc || '')}`;
+  let qrDataUrl = null;
+  try {
+    qrDataUrl = await QRCode.toDataURL(urlBase, { width: 140, margin: 1 });
+  } catch {
+    qrDataUrl = null;
+  }
+
+  const colEsqW = 30;
+  const row1H = 16;
+  const row2H = 26;
+  const boxH = row1H + row2H;
+
+  pdf.setDrawColor(51, 65, 85);
+  pdf.setLineWidth(0.35);
+  pdf.setFillColor(255, 255, 255);
+  pdf.rect(margem, y, larguraUtil, boxH, 'FD');
+
+  // Divisórias 2x2
+  pdf.line(margem + colEsqW, y, margem + colEsqW, y + boxH);
+  pdf.line(margem, y + row1H, margem + larguraUtil, y + row1H);
+
+  // Célula Superior Esquerda: Selo "Assinado Eletronicamente"
+  pdf.setFillColor(241, 245, 249);
+  pdf.rect(margem + 1.5, y + 1.5, colEsqW - 3, row1H - 3, 'FD');
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(7);
+  pdf.setTextColor(13, 56, 120);
+  pdf.text('ASSINADO', margem + colEsqW / 2, y + 6.5, { align: 'center' });
+  pdf.text('ELETRONICAMENTE', margem + colEsqW / 2, y + 10.5, { align: 'center' });
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(5.5);
+  pdf.setTextColor(71, 85, 105);
+  pdf.text('GSVR • PMAL', margem + colEsqW / 2, y + 13.5, { align: 'center' });
+
+  // Célula Superior Direita: Dados do Signatário
+  const xDir = margem + colEsqW + 3;
+  const wDir = larguraUtil - colEsqW - 6;
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(8);
+  pdf.setTextColor(15, 23, 42);
+  const nomeAssinante = `${mil.nome_completo || mil.nome_guerra || ''} - ${mil.posto_graduacao || ''}`.trim();
+  pdf.text('Documento assinado eletronicamente por ', xDir, y + 5.5);
+  pdf.setFont('helvetica', 'bold');
+  pdf.text(nomeAssinante, xDir + 55.5, y + 5.5);
+  pdf.text(`CPF: ${mil.cpf || '-'}   |   RGPM / Matrícula: ${mil.rgpm || mil.matricula || '-'}`, margem + colEsqW + wDir / 2 + 3, y + 10, { align: 'center' });
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(7.2);
+  pdf.setTextColor(71, 85, 105);
+  pdf.text(`Data/Hora: ${formatarDataHoraPtBr(assinatura.assinado_em)}   •   Req. nº ${numeroReq} (v${assinatura.versao || 1})`, margem + colEsqW + wDir / 2 + 3, y + 14, { align: 'center' });
+
+  // Célula Inferior Esquerda: QR Code
+  if (qrDataUrl) {
+    const qrSize = 22;
+    pdf.addImage(qrDataUrl, 'PNG', margem + (colEsqW - qrSize) / 2, y + row1H + (row2H - qrSize) / 2, qrSize, qrSize);
+  }
+
+  // Célula Inferior Direita: Conferência de Autenticidade
+  const yInf = y + row1H + 5.5;
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(7.5);
+  pdf.setTextColor(30, 41, 59);
+  pdf.text('A autenticidade do documento pode ser conferida no site de origem disponível em:', margem + colEsqW + wDir / 2 + 3, yInf, { align: 'center' });
 
   pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(8.5);
+  pdf.setFontSize(7.2);
   pdf.setTextColor(13, 56, 120);
-  pdf.text('DOCUMENTO ASSINADO ELETRONICAMENTE — GSVR / 9º BPM', margem + 4, y + 5.5);
+  const urlCurta = `${window.location.origin}/?verificar_req=${assinatura.codigo_identificador || ''}`;
+  pdf.text(urlCurta, margem + colEsqW + wDir / 2 + 3, yInf + 4.5, { align: 'center' });
 
   pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(7.8);
-  pdf.setTextColor(15, 23, 42);
-  pdf.text(`Assinante: ${mil.nome_completo || mil.nome_guerra || ''} (${mil.posto_graduacao || ''}) — CPF: ${mil.cpf || '-'} — MAT: ${mil.matricula || '-'}`, margem + 4, y + 10.5);
-  pdf.text(`Data/Hora da Assinatura: ${formatarDataHoraPtBr(assinatura.assinado_em)} | Versão: ${assinatura.versao || 1} | Req. nº ${numeroReq}`, margem + 4, y + 15);
+  pdf.setFontSize(7.5);
+  pdf.setTextColor(30, 41, 59);
   pdf.text(
-    `Código Identificador: ${assinatura.codigo_identificador || '-'}  |  Código Verificador: ${assinatura.codigo_verificador || '-'}  |  CRC: ${assinatura.codigo_crc || '-'}`,
-    margem + 4,
-    y + 19.5
+    `Informando o código identificador ${assinatura.codigo_identificador || '-'}, código validador ${assinatura.codigo_verificador || '-'} e CRC ${assinatura.codigo_crc || '-'}.`,
+    margem + colEsqW + wDir / 2 + 3,
+    yInf + 9.5,
+    { align: 'center', maxWidth: wDir }
   );
-  pdf.setFontSize(6.8);
-  pdf.setTextColor(71, 85, 105);
-  pdf.text(`Hash SHA-256: ${assinatura.hash_sha256 || '-'}`, margem + 4, y + 24);
 
-  const urlVerificacao = `${window.location.origin}/?verificar_req=${encodeURIComponent(assinatura.codigo_identificador || '')}&v=${encodeURIComponent(assinatura.codigo_verificador || '')}&crc=${encodeURIComponent(assinatura.codigo_crc || '')}`;
-  const urlLinhas = pdf.splitTextToSize(`Conferência de autenticidade: ${urlVerificacao}`, larguraUtil - 8);
-  pdf.text(urlLinhas, margem + 4, y + 28.5);
+  pdf.setFontSize(6.2);
+  pdf.setTextColor(100, 116, 139);
+  pdf.text(`Hash SHA-256: ${assinatura.hash_sha256 || '-'}`, margem + colEsqW + wDir / 2 + 3, yInf + 17.5, { align: 'center', maxWidth: wDir });
 
   const nomeArquivo = `Requerimento_${String(numeroReq).replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
   pdf.save(nomeArquivo);

@@ -20,7 +20,16 @@ try {
 const { setupDB } = require('./db');
 const { loadHolidays } = require('./utils/helpers');
 const { AVATARS_DIR } = require('./middleware/upload');
+const { controlarAcessoSwagger } = require('./middleware/swaggerAuth');
+const openApiSpec = require('./docs/openapi');
 const apiRoutes = require('./routes');
+
+let swaggerUi = null;
+try {
+  swaggerUi = require('swagger-ui-express');
+} catch {
+  console.warn('[WARN] swagger-ui-express não disponível, rota /api/docs desativada.');
+}
 
 const app = express();
 app.set('trust proxy', 1);
@@ -71,6 +80,30 @@ if (helmet) {
     crossOriginResourcePolicy: { policy: 'cross-origin' }
   }));
   console.log('[Security] Helmet ativado — headers HTTP protegidos.');
+}
+
+// ============================================================
+// DOCUMENTAÇÃO INTERATIVA SWAGGER / OPENAPI 3.0
+// ============================================================
+app.get('/api/docs.json', controlarAcessoSwagger, (req, res) => {
+  res.json(openApiSpec);
+});
+
+if (swaggerUi) {
+  app.use(
+    '/api/docs',
+    controlarAcessoSwagger,
+    swaggerUi.serve,
+    swaggerUi.setup(openApiSpec, {
+      customSiteTitle: 'GSVR API — Swagger Docs',
+      swaggerOptions: {
+        persistAuthorization: true,
+        docExpansion: 'none',
+        filter: true
+      }
+    })
+  );
+  console.log('[Docs] Swagger UI montado em /api/docs (JSON em /api/docs.json).');
 }
 
 // ============================================================

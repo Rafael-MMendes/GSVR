@@ -1,3 +1,26 @@
+## v1.42.0 — 2026-12-03
+**Autor:** Alan Kleber
+**Email:** alan.kms@gmail.com
+
+### Mudanças:
+- **Liberação Individual por Militar e Download de PDFs em Lote (`008_liberacao_individual_requerimento.sql`, `RequerimentosAdmin.jsx`, `requerimentoDigitalController.js`)**:
+  - Criada tabela `LIBERACAO_INDIVIDUAL_REQUERIMENTO` e endpoints para conceder, listar e revogar liberações individuais fora da janela global.
+  - Adicionados na coluna **AÇÕES** do grid administrativo os botões de **Liberação Individual** (`Unlock`) e **Gerar/Baixar PDF do Requerimento** (`Download`), além do botão **Baixar Todos PDFs** por mês de referência.
+- **Nova Estética de Assinatura Eletrônica com QR Code no PDF (`frontend/src/utils/gerarPdfRequerimento.js`)**:
+  - Implementado quadro 2x2 institucional (estilo SISDOC aprimorado) com selo **ASSINADO ELETRONICAMENTE**, dados completos do signatário (`CPF`, `RGPM / Matrícula`, data/hora), **QR Code** (`qrcode`) apontando para a conferência pública de autenticidade, Código Identificador, Verificador, CRC e Hash SHA-256.
+- **Transação Atômica no Requerimento Digital (`backend/controllers/requerimentoDigitalController.js`)**:
+  - Envolvida a persistência de `REQUERIMENTOS`, `DISPONIBILIDADE_REQUERIMENTO` e `ASSINATURAS_REQUERIMENTO` em transação atômica (`BEGIN` / `COMMIT` / `ROLLBACK`), garantindo consistência na fragmentação mensal entre ciclos e mesclagem `PDF` + `PORTAL_WEB` → `MISTO`.
+- **Ambiente de Desenvolvimento Isolado (`docker-compose.dev-server.yml`, `deploy_dev_ssh.py`, `frontend/src/index.css`)**:
+  - Estruturado ambiente `dev-gsvr` 100% isolado da produção (banco `escala_ft_dev`, volume `gsvr-dev_pgdata`, portas `3002`/`5174`, proxy `/api` no Nginx e paleta visual exclusiva Teal/Emerald).
+- **Requerimento de Exclusão de Disponibilidade (`006_requerimento_exclusao.sql`)**:
+  - Implementado fluxo de desistência (`D`) para dias futuros não escalados com assinatura eletrônica e registro em `ASSINATURAS_REQUERIMENTO`.
+- **Documentação Interativa Swagger / OpenAPI 3.0.3 (`backend/docs/openapi/`, `backend/middleware/swaggerAuth.js`)**:
+  - Integrado Swagger UI em `/api/docs` e especificação JSON em `/api/docs.json` com controle de acesso em produção.
+- **Unificação de Autenticação ACL ↔ GSVR (`007_autenticacao_acl.sql`, `backend/services/AclAuthServico.js`)**:
+  - Integrada validação de credenciais com o serviço ACL para unificação de login/senha.
+
+---
+
 ## v1.41.5 — 2026-11-16
 **Autor:** Alan Kleber
 **Email:** alan.kms@gmail.com

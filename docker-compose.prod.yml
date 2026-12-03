@@ -33,7 +33,7 @@ services:
       PORT: 3001
       NODE_ENV: production
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET obrigatorio em producao}
-      CORS_ORIGINS: ${CORS_ORIGINS:-https://gsvr.192.168.1.18.nip.io,http://192.168.1.18:5173,https://gsvr.45.234.245.204.nip.io:36419}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://gsvr.192.168.1.89.nip.io,http://192.168.1.89:5173,https://gsvr.45.234.245.204.nip.io:36419}
     ports:
       - "3001:3001"
     depends_on:

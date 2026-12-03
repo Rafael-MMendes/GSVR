@@ -65,6 +65,21 @@ function App() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [activeDropdown, setActiveDropdown] = useState(null);
 
+  const isDevEnv = typeof window !== 'undefined' && (
+    window.location.hostname.startsWith('dev-') ||
+    window.location.port === '5174' ||
+    import.meta.env.VITE_APP_ENV === 'development'
+  );
+
+  // Aplica tema visual exclusivo quando rodando em ambiente DEV
+  useEffect(() => {
+    if (isDevEnv) {
+      document.documentElement.setAttribute('data-env', 'dev');
+    } else {
+      document.documentElement.removeAttribute('data-env');
+    }
+  }, [isDevEnv]);
+
   // Listener para logout centralizado (disparado quando o refresh token expirar ou falhar)
   useEffect(() => {
     const onAuthLogout = () => {
